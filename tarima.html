@@ -139,6 +139,21 @@ svg.view{position:absolute;inset:0;width:100%;height:100%;display:block;touch-ac
 }
 @media (max-width:420px){.brand .bt{display:none}}
 
+/* marcas */
+.eq span small{display:block;font-size:12px;color:var(--muted);line-height:1.25}
+.lsh{margin:4px 0 4px;font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:600;font-size:17px}
+.lsh.mt{margin-top:22px}
+.lsh+.note{margin:0 0 10px}
+.bmrow{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;background:var(--surface2)}
+.bmname{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-weight:600}
+.bmname svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;color:var(--muted)}
+.bmname small{color:var(--muted);font-weight:400;margin-left:6px}
+.bmrow .fld input{width:100%;background:var(--surface);padding:7px 9px}
+.bmrow .note{margin-top:6px}
+.fld.txt input{width:130px}
+@media (max-width:600px){.insp .fld.txt{grid-column:span 2}.insp .fld.txt input{width:100%}}
+@media (orientation:landscape) and (max-height:520px) and (min-width:560px){.insp .fld.txt input{width:96px}}
+
 /* grabación */
 .recui{position:absolute;left:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-width:calc(100% - 250px)}
 .recbtn{display:flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(10,12,18,.66);color:#E8EAF0;font-size:13px;font-weight:600;backdrop-filter:blur(6px)}
@@ -369,6 +384,30 @@ const PALETTES={
   electro:{n:'Electrónica',c:['#00ffa3','#00b3ff','#b400ff','#ffffff']}
 };
 
+/* ---------- marcas ---------- */
+const BGROUP={beam:'light',wash:'light',par:'light',strobe:'light',laser:'laser',haze:'haze',linearray:'sound',top:'sound',sub:'sound',monitor:'sound',led:'led',dj:'dj',riser:'riser'};
+const BRANDS={
+  light:['Chauvet DJ','Chauvet Professional','Martin','Robe','Clay Paky','Elation','ADJ','Ayrton','GLP','Cameo','Showtec','Beamz','Big Dipper'],
+  laser:['Kvant','Laserworld','Chauvet DJ','ADJ','Beamz','Big Dipper'],
+  haze:['Antari','Look Solutions','MDG','Chauvet DJ','ADJ','Martin'],
+  sound:['JBL','RCF','QSC','Electro-Voice','Yamaha','Mackie','Behringer','Das Audio','dB Technologies','KV2 Audio','Turbosound','d&b audiotechnik','L-Acoustics','Meyer Sound','Alto Professional'],
+  led:['Absen','Unilumin','ROE Visual','Leyard','INFiLED','Gloshine'],
+  dj:['Pioneer DJ','AlphaTheta','Denon DJ','Rane','Allen & Heath','Numark'],
+  riser:['Prolyte','Global Truss','Litec','Eurotruss'],
+  truss:['Global Truss','Prolyte','Eurotruss','Milos','Litec','Duratruss']
+};
+const MODEL_HINT={beam:'Ej: Sharpy',wash:'Ej: MAC Aura',par:'Ej: SlimPAR Pro',strobe:'Ej: Atomic 3000',linearray:'Ej: VTX A12',top:'Ej: K12.2',sub:'Ej: KS118',monitor:'Ej: PRX912',led:'Ej: PL3.9',laser:'Ej: RGB 3 W',haze:'Ej: HZ-500',dj:'Ej: XDJ-XZ',riser:'Ej: StageDex'};
+const escH=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.body.insertAdjacentHTML('beforeend',Object.keys(BRANDS).map(g=>`<datalist id="dl-${g}">${BRANDS[g].map(b=>`<option value="${escH(b)}"></option>`).join('')}</datalist>`).join(''));
+const IKEY='tarima-studio:inv';
+let INV=(()=>{try{return JSON.parse(localStorage.getItem(IKEY))||{};}catch(e){return {};}})();
+function saveInv(){try{localStorage.setItem(IKEY,JSON.stringify(INV));}catch(e){}}
+function bmOf(it){
+  if(it.brand||it.model)return {brand:it.brand||'',model:it.model||''};
+  const d=(S.brands&&S.brands[it.t])||{};return {brand:d.brand||'',model:d.model||''};
+}
+const bmTxt=o=>o?[o.brand,o.model].map(x=>(x||'').trim()).filter(Boolean).join(' '):'';
+
 /* ---------- estado ---------- */
 const KEY='tarima-studio:v1';
 let S, sel=null, view='plan', drag=null, dirty3D=true, three=null, raf=null;
@@ -389,6 +428,10 @@ function demo(){
   add('linearray',-6.4,.4,3.9); add('linearray',6.4,.4,3.9);
   add('sub',-6.4,.5,-1.2); add('sub',6.4,.5,-1.2);
   add('haze',4.6,5,0);
+  s.brands={beam:{brand:'Clay Paky',model:'Sharpy'},wash:{brand:'Martin',model:'MAC Aura'},par:{brand:'Chauvet DJ',model:'SlimPAR Pro'},
+    strobe:{brand:'Martin',model:'Atomic 3000'},linearray:{brand:'JBL',model:'VTX A12'},sub:{brand:'QSC',model:'KS118'},
+    monitor:{brand:'JBL',model:'PRX912'},led:{brand:'Absen',model:'PL3.9'},haze:{brand:'Antari',model:'HZ-500'},dj:{brand:'Pioneer DJ',model:'XDJ-XZ'}};
+  s.trussBrand='Global Truss F34';
   return s;
 }
 function blank(){
@@ -400,7 +443,7 @@ function save(){
   try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
   if(S.eid){const ev=loadEvents();if(ev[S.eid]){ev[S.eid]={id:S.eid,name:S.name,updated:Date.now(),data:S};writeEvents(ev);}}
 }
-S=load()||demo();
+S=load()||demo();if(!S.brands)S.brands={};
 
 /* ---------- geometría ---------- */
 const byId=id=>S.items.find(i=>i.id===id);
@@ -462,7 +505,7 @@ function renderPlan(){
       if(c.k==='sound'||c.k==='video')g+=`<path class="facing" d="M${-Math.min(w,.3)/2} ${d/2} L0 ${d/2+.14} L${Math.min(w,.3)/2} ${d/2}Z"/>`;
     }
     if(sel===it.id)g+=`<rect class="halo" x="${-w/2-.12}" y="${-d/2-.12}" width="${w+.24}" height="${d+.24}" rx=".08"/>`;
-    s+=`<g class="${itemClass(it)}" data-id="${it.id}" transform="translate(${it.x} ${-it.y}) rotate(${it.rot||0})"><title>${c.n}</title>${g}</g>`;
+    s+=`<g class="${itemClass(it)}" data-id="${it.id}" transform="translate(${it.x} ${-it.y}) rotate(${it.rot||0})"><title>${escH(c.n+(bmTxt(bmOf(it))?' – '+bmTxt(bmOf(it)):''))}</title>${g}</g>`;
   });
   $('#planLayer').innerHTML=s;
 }
@@ -495,7 +538,7 @@ function renderFront(){
     else if(it.t==='top'||it.t==='sub'||it.t==='monitor')g+=`<circle class="lens" cx="${it.x}" cy="${y0+h*.6}" r="${Math.min(w,h)*.28}"/>`;
     else if(it.t==='linearray')for(let i=1;i<4;i++)g+=`<line x1="${x0}" x2="${x0+w}" y1="${y0+h*i/4}" y2="${y0+h*i/4}" style="stroke:var(--surface);stroke-width:.03"/>`;
     if(sel===it.id)g+=`<rect class="halo" x="${x0-.1}" y="${y0-.1}" width="${w+.2}" height="${h+.2}" rx=".06"/>`;
-    s+=`<g class="${itemClass(it)}" data-id="${it.id}"><title>${c.n}</title>${g}</g>`;
+    s+=`<g class="${itemClass(it)}" data-id="${it.id}"><title>${escH(c.n+(bmTxt(bmOf(it))?' – '+bmTxt(bmOf(it)):''))}</title>${g}</g>`;
   });
   $('#frontLayer').innerHTML=s;
 }
@@ -614,6 +657,7 @@ function addItem(t){
   else if(t==='riser'){it.x=((count%3)-1)*2.2;it.y=+(D*.6).toFixed(2);}
   if(!(c.hang&&ls.length)&&t!=='linearray')it.z=floorZ(it);
   if(t==='led')it.z=+(floorZ(it)+.4).toFixed(2);
+  if(!S.brands[t]&&INV[t])S.brands[t]=Object.assign({},INV[t]);
   S.items.push(it);sel=it.id;commit();renderInspector(true);
   toast('Añadido: '+c.n);
 }
@@ -642,8 +686,16 @@ function renderInspector(force){
     if(it.t==='led')flds.push(['w','Ancho (m)'],['h','Alto (m)']);
     el.innerHTML=`<div class="insp-name"><b>${CAT[it.t].n}</b><span id="inspSt"></span></div>`+
       flds.map(([k,l])=>`<label class="fld">${l}<input inputmode="decimal" data-k="${k}"></label>`).join('')+
+      `<label class="fld txt">Marca<input data-tk="brand" list="dl-${BGROUP[it.t]}" autocomplete="off"></label><label class="fld txt">Modelo<input data-tk="model" autocomplete="off"></label>`+
       `<div class="acts"><button class="btn" id="bDup">Duplicar</button><button class="btn danger" id="bDel">Eliminar</button><button class="btn" id="bClose" aria-label="Cerrar">✕</button></div>`;
-    el.querySelectorAll('input').forEach(inp=>{
+    el.querySelectorAll('input[data-tk]').forEach(inp=>{
+      const k=inp.dataset.tk,d=S.brands[it.t]||{};
+      inp.placeholder=d[k]||(k==='model'?MODEL_HINT[it.t]:'Sin marca');
+      const apply=fin=>{const cur=byId(sel);if(!cur)return;const v=inp.value.trim();if(v)cur[k]=v;else delete cur[k];if(fin)commit();else{save();updateListText();}};
+      inp.addEventListener('input',()=>apply(false));
+      inp.addEventListener('change',()=>apply(true));
+    });
+    el.querySelectorAll('input[data-k]').forEach(inp=>{
       const apply=fin=>{
         const v=num(inp.value),cur=byId(sel);if(v===null||!cur)return;
         const k=inp.dataset.k,wasF=onFloor(cur);
@@ -659,7 +711,8 @@ function renderInspector(force){
     });
     $('#bDup').onclick=dupSel;$('#bDel').onclick=removeSel;$('#bClose').onclick=()=>select(null);
   }
-  el.querySelectorAll('input').forEach(inp=>{if(document.activeElement!==inp)inp.value=f(it[inp.dataset.k]||0);});
+  el.querySelectorAll('input[data-k]').forEach(inp=>{if(document.activeElement!==inp)inp.value=f(it[inp.dataset.k]||0);});
+  el.querySelectorAll('input[data-tk]').forEach(inp=>{if(document.activeElement!==inp)inp.value=it[inp.dataset.tk]||'';});
   $('#inspSt').textContent=statusOf(it);
 }
 
@@ -668,7 +721,7 @@ function renderLib(){
   $('#tab-eq').innerHTML=CATS.map(cat=>`<div class="grp"><h3>${cat}</h3>`+
     Object.keys(CAT).filter(t=>CAT[t].c===cat).map(t=>{
       const n=S.items.filter(i=>i.t===t).length;
-      return `<button class="eq" data-add="${t}" data-k="${CAT[t].k}"><svg viewBox="0 0 24 24">${ICON[t]}</svg><span>${CAT[t].n}</span><em>${n?'× '+n:''}</em><b class="plus" aria-hidden="true">+</b></button>`;
+      return `<button class="eq" data-add="${t}" data-k="${CAT[t].k}"><svg viewBox="0 0 24 24">${ICON[t]}</svg><span>${CAT[t].n}${bmTxt(S.brands[t])?`<small>${escH(bmTxt(S.brands[t]))}</small>`:''}</span><em>${n?'× '+n:''}</em><b class="plus" aria-hidden="true">+</b></button>`;
     }).join('')+'</div>').join('')+`<p class="note">Toca un equipo para ponerlo en el escenario. Luego arrástralo en Planta o en Frontal.</p>`;
 }
 $('#tab-eq').addEventListener('click',e=>{const b=e.target.closest('[data-add]');if(b)addItem(b.dataset.add);});
@@ -730,38 +783,77 @@ function armConfirm(btn,msg,fn){
     clearTimeout(tm);fn();
   });
 }
-function afterReplace(){save();$('#projTitle').textContent=S.name;renderStageForm();renderAll();renderInspector(true);toast('Diseño cargado');}
+function afterReplace(){if(!S.brands)S.brands={};save();$('#projTitle').textContent=S.name;renderStageForm();renderAll();renderInspector(true);toast('Diseño cargado');}
 
 function listText(){
   const {w,d,h}=S.stage,T=S.truss,out=[`*${S.name}*`,'Lista de equipos',''];
   out.push(`Tarima: ${f(w)} × ${f(d)} m, altura ${f(h)} m (${f(w*d)} m²)`);
   const beams=lines().length;
-  if(beams){const towers=beams*2;out.push(`Truss: ${beams} ${beams>1?'tramos':'tramo'} de ${f(T.w)} m + ${towers} torres de ${f(T.h)} m (≈ ${f(beams*T.w+towers*T.h)} m lineales)`);}
+  if(beams){const towers=beams*2;out.push(`Truss${S.trussBrand?' '+S.trussBrand.trim():''}: ${beams} ${beams>1?'tramos':'tramo'} de ${f(T.w)} m + ${towers} torres de ${f(T.h)} m (≈ ${f(beams*T.w+towers*T.h)} m lineales)`);}
   CATS.forEach(cat=>{
     const rows=[];
     Object.keys(CAT).filter(t=>CAT[t].c===cat).forEach(t=>{
       const its=S.items.filter(i=>i.t===t);if(!its.length)return;
-      if(t==='led')its.forEach(i=>rows.push(`• Pantalla LED ${f(i.w)} × ${f(i.h)} m (${f(i.w*i.h)} m², ${Math.round(i.w/.5)*Math.round(i.h/.5)} módulos de 50 × 50 cm)`));
-      else rows.push(`• ${its.length} × ${CAT[t].n}`);
+      const groups={};its.forEach(i=>{const k=bmTxt(bmOf(i));(groups[k]=groups[k]||[]).push(i);});
+      Object.keys(groups).forEach(k=>{
+        if(t==='led')groups[k].forEach(i=>rows.push(`• Pantalla LED${k?' '+k:''} de ${f(i.w)} × ${f(i.h)} m (${f(i.w*i.h)} m², ${Math.round(i.w/.5)*Math.round(i.h/.5)} módulos de 50 × 50 cm)`));
+        else rows.push(`• ${groups[k].length} × ${CAT[t].n}${k?': '+k:''}`);
+      });
     });
     if(rows.length){out.push('',cat+':');out.push(...rows);}
   });
   out.push('',`Total de equipos: ${S.items.length}`);
   return out.join('\n');
 }
+let lsSig=null;
+function updateListText(){
+  const ta=$('#listTxt');if(!ta)return;const txt=listText();
+  ta.value=txt;$('#bWa').href='https://wa.me/?text='+encodeURIComponent(txt);
+}
 function renderList(){
-  const txt=listText();
-  $('#tab-ls').innerHTML=`<textarea class="list" id="listTxt" readonly aria-label="Lista de equipos"></textarea>
-    <div class="stack"><button class="btn primary" id="bCopy">Copiar lista</button>
-    <a class="btn block" id="bWa" target="_blank" rel="noopener">Enviar por WhatsApp</a></div>
-    <p class="note">La lista se arma sola con todo lo que pones en el escenario.</p>`;
-  $('#listTxt').value=txt;
-  $('#bWa').href='https://wa.me/?text='+encodeURIComponent(txt);
-  $('#bCopy').onclick=()=>{
-    const ta=$('#listTxt');
-    const fallback=()=>{ta.focus();ta.select();try{document.execCommand('copy');toast('Lista copiada');}catch(e){toast('Selecciona el texto y cópialo');}};
-    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(txt).then(()=>toast('Lista copiada'),fallback);else fallback();
-  };
+  const tab=$('#tab-ls');
+  if(!$('#listTxt')){
+    tab.innerHTML=`<h3 class="lsh">Marcas y modelos</h3>
+      <p class="note">Escribe la marca y el modelo de cada equipo. Salen en la lista, en WhatsApp y en el PDF para tu cliente.</p>
+      <div id="lsBrands"></div>
+      <h3 class="lsh mt">Lista para producción</h3>
+      <textarea class="list" id="listTxt" readonly aria-label="Lista de equipos"></textarea>
+      <div class="stack"><button class="btn primary" id="bCopy">Copiar lista</button>
+      <a class="btn block" id="bWa" target="_blank" rel="noopener">Enviar por WhatsApp</a></div>
+      <p class="note">La lista se arma sola con todo lo que pones en el escenario.</p>`;
+    $('#bCopy').onclick=()=>{
+      const ta=$('#listTxt'),txt=ta.value;
+      const fallback=()=>{ta.focus();ta.select();try{document.execCommand('copy');toast('Lista copiada');}catch(e){toast('Selecciona el texto y cópialo');}};
+      if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(txt).then(()=>toast('Lista copiada'),fallback);else fallback();
+    };
+    $('#lsBrands').addEventListener('input',e=>{
+      const inp=e.target.closest('[data-bt]');if(!inp)return;const t=inp.dataset.bt,v=inp.value;
+      if(t==='truss'){S.trussBrand=v;INV.__truss=v;}
+      else{S.brands[t]=Object.assign({},S.brands[t],{[inp.dataset.f]:v});INV[t]=Object.assign({},S.brands[t]);}
+      saveInv();save();updateListText();renderLib();
+    });
+    lsSig=null;
+  }
+  const types=Object.keys(CAT).filter(t=>S.items.some(i=>i.t===t));
+  const sig=JSON.stringify([types.map(t=>t+S.items.filter(i=>i.t===t).length),S.brands,S.trussBrand||'',lines().length,S.items.map(i=>(i.brand||'')+(i.model||''))]);
+  const box=$('#lsBrands');
+  if(sig!==lsSig&&!box.contains(document.activeElement)){
+    lsSig=sig;
+    if(!S.trussBrand&&INV.__truss)S.trussBrand=INV.__truss;
+    let h='';
+    if(lines().length)h+=`<div class="bmrow"><div class="bmname"><svg viewBox="0 0 34 20" style="width:28px"><path d="M2 3h30M2 11h30M2 3l6 8 6-8 6 8 6-8 6 8M4 11v8M30 11v8"/></svg><span>Truss</span></div>
+      <label class="fld">Marca y modelo<input data-bt="truss" list="dl-truss" autocomplete="off" placeholder="Ej: Global Truss F34" value="${escH(S.trussBrand||'')}"></label></div>`;
+    h+=types.map(t=>{
+      const b=S.brands[t]||{},n=S.items.filter(i=>i.t===t).length,own=S.items.filter(i=>i.t===t&&(i.brand||i.model)).length;
+      return `<div class="bmrow"><div class="bmname"><svg viewBox="0 0 24 24">${ICON[t]}</svg><span>${CAT[t].n}<small>× ${n}</small></span></div>
+        <div class="row two"><label class="fld">Marca<input data-bt="${t}" data-f="brand" list="dl-${BGROUP[t]}" autocomplete="off" placeholder="Elige o escribe" value="${escH(b.brand||'')}"></label>
+        <label class="fld">Modelo<input data-bt="${t}" data-f="model" autocomplete="off" placeholder="${escH(MODEL_HINT[t])}" value="${escH(b.model||'')}"></label></div>
+        ${own?`<p class="note">${own===1?'1 equipo tiene':own+' equipos tienen'} su propia marca. Se cambia tocando el equipo en el escenario.</p>`:''}</div>`;
+    }).join('');
+    if(!types.length)h='<p class="note">Pon equipos en el escenario para asignarles marca.</p>';
+    box.innerHTML=h;
+  }
+  updateListText();
 }
 
 function review(){
@@ -900,6 +992,7 @@ function setupOrbit(cv){
 function presetCam(k){
   if(!three)return;const o=three.orb,{w,d}=S.stage,base=Math.max(w,d*1.4,S.truss.h*1.6);
   if(k==='pub'){o.theta=0;o.phi=1.4;o.r=base*1.25+6;}
+  else if(k==='front'){o.theta=0;o.phi=1.5;o.r=base*1.15+6;}
   else if(k==='side'){o.theta=1.05;o.phi=1.25;o.r=base*1.2+5;}
   else{o.theta=.45;o.phi=.62;o.r=base*1.35+6;}
 }
@@ -1304,7 +1397,7 @@ async function makePDF(live,progress){
   progress('Dibujando la vista frontal y la planta…');await wait();
   const imF=await svgToPng(svg2D('front'),2400),imP=await svgToPng(svg2D('plan'),2400);
   const shots={};
-  for(const [k,label,t] of [['pub','desde el público',3.2],['side','lateral',11.5],['air','aérea',19.4]]){
+  for(const [k,label,t] of [['front','frontal en 3D',6.2],['pub','desde el público',3.2],['side','lateral',11.5],['air','aérea',19.4]]){
     progress(`Tomando la vista ${label}…`);await wait();
     const u=snap3D(k,live,t,1920,1080);if(u)shots[k]={url:u,w:1920,h:1080};
   }
@@ -1348,6 +1441,8 @@ async function makePDF(live,progress){
 
   header('Vista frontal');fit(imF,'PNG',M,39,PW-2*M,PH-39-22);
   caption(`Tarima de ${f(SW)} × ${f(SD)} m y ${f(SH)} m de alto. ${trussTxt}. La figura humana mide 1,75 m como referencia.`);
+  if(shots.front){header('Vista frontal en 3D');fit(shots.front,'JPEG',M,39,PW-2*M,PH-39-22);
+    caption('El mismo frente del plano anterior, visto en 3D '+(live?'con las luces encendidas.':'con las luces apagadas.'));}
   header('Vista en planta');fit(imP,'PNG',M,39,PW-2*M,PH-39-22);
   caption('Vista desde arriba. El público está en la parte de abajo. Los equipos con borde punteado van elevados.');
   const views=[['pub','Vista desde el público'],['side','Vista lateral'],['air','Vista aérea']];
@@ -1370,7 +1465,7 @@ async function makePDF(live,progress){
 function showPDF(){
   pdfBlob=null;
   openSheet(`<h2>Propuesta en PDF</h2>
-    <p class="note">Lleva portada con tu marca, vista frontal, planta, vistas desde el público, lateral y aérea, y la lista de equipos.</p>
+    <p class="note">Lleva portada con tu marca, la vista frontal en plano y en 3D, la planta, las vistas 3D desde el público, lateral y aérea, y la lista de equipos.</p>
     <div class="form">
       <h3 class="sh">Tu empresa</h3>
       <div class="logo-row"><img id="lgPrev" class="logoprev off" alt="Tu logo"><label class="btn">Subir logo<input type="file" accept="image/*" id="lgIn" hidden></label><button class="btn danger off" id="lgDel">Quitar logo</button></div>
