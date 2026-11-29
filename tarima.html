@@ -1226,6 +1226,18 @@ setView=function(v){const prev=view;_setView(v);if(three&&prev!==v&&(v==='3d'||v
 /* ---------- grabación de video ---------- */
 let dl=null,rec=null,recFmt='h',recMove=true,lastClip=null;
 try{if(window.claude&&typeof window.claude.use==='function')window.claude.use('downloads').then(x=>{dl=x;},()=>{});}catch(e){}
+// Dentro de claude.ai se usa su sistema de descargas; en tu propio sitio web, la descarga normal del navegador.
+const inClaude=()=>!!(window.claude&&typeof window.claude.use==='function');
+const canSave=()=>!!dl||!inClaude();
+async function saveFile(filename,blob){
+  if(dl){const r=await dl.save({filename,data:blob});return !!(r&&r.status==='saved');}
+  if(inClaude())throw {code:'unavailable'};
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=filename;a.rel='noopener';a.style.display='none';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+  return true;
+}
 const canRec=()=>!!(window.MediaRecorder&&HTMLCanvasElement.prototype.captureStream);
 function pickMime(){
   const c=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
@@ -1292,10 +1304,10 @@ function showClip(blob,ext){
   const vid=box.querySelector('video');vid.onerror=()=>vid.classList.add('off');vid.src=lastClip.url;vid.play().catch(()=>{});
   const note=m=>{$('#recNote').textContent=m;};
   note(`${(blob.size/1048576).toFixed(1).replace('.',',')} MB, formato ${ext.toUpperCase()}. Listo para enviar al cliente.`);
-  if(!dl){$('#bSave').disabled=true;note('Para descargar el video, abre esta app en claude.ai desde un navegador.');}
+  if(!canSave()){$('#bSave').disabled=true;note('Las descargas no están disponibles en esta vista. Abre la app en un navegador.');}
   $('#bSave').onclick=async()=>{
-    if(!dl)return;
-    try{const r=await dl.save({filename:lastClip.filename,data:lastClip.blob});if(r&&r.status==='saved')toast('Video descargado');}
+    if(!canSave())return;
+    try{if(await saveFile(lastClip.filename,lastClip.blob))toast('Video descargado');}
     catch(e){const c=e&&e.code;
       if(c==='declined')return;
       if(c==='rate_limited')note('Espera un momento y vuelve a tocar Descargar video.');
@@ -1502,15 +1514,15 @@ function showPDF(){
       const r=await makePDF($('#pdfLive').checked,note);
       pdfBlob=r.blob;
       if(!$('#pdfSave'))return;
-      if(dl){$('#pdfSave').disabled=false;note(`Listo: ${r.pages} páginas, ${(r.blob.size/1048576).toFixed(1).replace('.',',')} MB. Toca Descargar PDF.`);}
-      else note('El PDF está listo, pero para descargarlo abre esta app en claude.ai desde un navegador.');
+      if(canSave()){$('#pdfSave').disabled=false;note(`Listo: ${r.pages} páginas, ${(r.blob.size/1048576).toFixed(1).replace('.',',')} MB. Toca Descargar PDF.`);}
+      else note('El PDF está listo, pero las descargas no están disponibles en esta vista. Abre la app en un navegador.');
     }catch(e){note(e&&e.message==='nolib'?'No se pudo cargar la herramienta de PDF. Revisa tu conexión y recarga la página.':'No se pudo generar el PDF. Intenta de nuevo.');}
     if($('#pdfGo'))go.disabled=false;
   };
   $('#pdfSave').onclick=async()=>{
-    if(!dl||!pdfBlob)return;
+    if(!canSave()||!pdfBlob)return;
     const base=(S.name||'escenario').replace(/[\\/:*?"<>|]+/g,'').trim().slice(0,60)||'escenario';
-    try{const r=await dl.save({filename:`${base} - propuesta.pdf`,data:pdfBlob});if(r&&r.status==='saved')toast('PDF descargado');}
+    try{if(await saveFile(`${base} - propuesta.pdf`,pdfBlob))toast('PDF descargado');}
     catch(e){const c=e&&e.code;if(c==='declined')return;
       if(c==='rate_limited')note('Espera un momento y vuelve a tocar Descargar PDF.');
       else if(c==='host_unavailable')note('Esta app no puede guardar archivos. Ábrela en un navegador o en un computador para descargar el PDF.');
