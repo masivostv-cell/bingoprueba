@@ -2372,7 +2372,8 @@ function opcionesCuenta(medio,sel){
 /* Las categorías de gasto las va creando el negocio: parqueadero, domicilio,
    verduras, lo que sea. Así la contabilidad saca el detalle real. */
 const CATS_BASE=['nómina','arriendo','servicios','impuestos','domicilios','transporte',
-  'parqueadero','aseo y limpieza','mantenimiento','publicidad','gas','desechables','retiro','otros'];
+  'parqueadero','aseo y limpieza','mantenimiento','publicidad','gas','desechables','retiro','otros',
+  'anticipo','préstamo'];        // estas dos no son gasto ni ingreso: van a Por cobrar / Por pagar
 const CATS_OCULTAS=['ventas','compras','proveedores','traslado','anulacion','venta','cartera',
   'caja-manual','ajuste de caja','prestamos','obligaciones'];
 function categoriasGasto(){
@@ -2863,10 +2864,12 @@ function prodPorRef(cod,nom){
    la nombran apuntan al mismo objeto. Al confirmar, se guardan solo los pendientes
    que usan las filas que sí se suben. */
 let _NUEVOS=null;
-function nuevosReset(){ _NUEVOS={clientes:{},proveedores:{},productos:{},cuentas:{},proyectos:{}}; }
+function nuevosReset(){ _NUEVOS={clientes:{},proveedores:{},productos:{},cuentas:{},proyectos:{},deudas:{}}; }
 nuevosReset();
 function pendTercero(coll,doc,nombre){
-  const k=docKey(doc), L=_NUEVOS[coll];
+  const k=docKey(doc), otro=_NUEVOS[coll==='clientes'?'proveedores':'clientes'][k];
+  if(otro) return otro;
+  const L=_NUEVOS[coll];
   if(!L[k]){ const nom=String(nombre||'').trim()||((coll==='clientes'?'Cliente ':'Proveedor ')+String(doc).trim());
     L[k]= coll==='clientes'? {id:uid('cl'),nombre:nom,doc:String(doc).trim(),telefono:'',limite:0,activo:true,_nuevo:'clientes'}
                           : {id:uid('pr'),nombre:nom,nit:String(doc).trim(),contacto:'',telefono:'',activo:true,_nuevo:'proveedores'}; }
@@ -3108,27 +3111,92 @@ const IMPORTADORES={
         _t:t.nombre+' · '+money(toN(o.valor))}; },
     aplicar:l=>importarDocs('cxp',l)},
   movimientos:{titulo:'Pagos e ingresos', archivo:'modelo_pagos_ingresos', hoja:'Movimientos',
-    campos:['fecha','tipo','cuenta','valor','concepto','categoria','tercero_documento','tercero','proyecto'], oblig:['tipo','cuenta','valor'],
-    ej:[['2026-11-03','pago','Caja general',120000,'Servicio de luz','servicios','900123456','Distribuidora Central',''],
-        ['2026-11-04','ingreso','Nequi',50000,'Reparación de celular','servicios','','','Tecnología']],
-    notas:['"tipo": pago (sale plata) o ingreso (entra plata).','"cuenta" debe ser el nombre exacto de una caja o banco.',
+    campos:['fecha','tipo','cuenta','valor','concepto','categoria','tercero_documento','tercero','proyecto','plazo_dias'], oblig:['tipo','cuenta','valor'],
+    ej:[['2026-11-03','pago','Caja general',120000,'Servicio de luz','servicios','900123456','Distribuidora Central','',''],
+        ['2026-11-04','ingreso','Nequi',50000,'Reparación de celular','servicios','','','Tecnología',''],
+        ['2026-11-05','pago','Caja general',200000,'Anticipo de sueldo','anticipo','1020304050','Juan Pérez','',15],
+        ['2026-11-06','ingreso','Bancolombia',1000000,'Préstamo del socio','préstamo','79123456','Carlos Socio','',90]],
+    notas:['"tipo": pago (sale plata) o ingreso (entra plata).','"cuenta" es el nombre de una caja o banco (si no existe, se crea).',
       'Estos movimientos SÍ cambian el saldo de la cuenta. Los pagos cuentan como gasto en la utilidad (según su categoría).',
-      '"tercero_documento" es opcional. Si no existe, se crea (proveedor en los pagos, cliente en los ingresos). La cuenta y el proyecto también se crean si no existen.'],
-    leer:o=>{ const tp=/^(pago|egreso|gasto|salida)/i.test(String(o.tipo||''))? 'egreso' : /^(ingreso|cobro|entrada)/i.test(String(o.tipo||''))? 'ingreso' : null;
+      '"tercero_documento" es opcional. Si no existe, se crea. El proyecto también se crea si no existe.',
+      'ANTICIPOS Y PRÉSTAMOS: si la palabra anticipo, adelanto o préstamo aparece en el tipo, la categoría o el concepto, NO es gasto ni ingreso:',
+      '   · un PAGO crea una cuenta en Cartera ▸ Por cobrar (te lo deben);  · un INGRESO crea una cuenta en Tesorería ▸ Por pagar (lo debes).',
+      '   · Si ese tercero ya tenía un anticipo o préstamo pendiente al revés, el movimiento se abona a esa deuda (ej: pagar la cuota de un préstamo que recibiste).',
+      '   · "plazo_dias" es opcional (30 si va vacío). Si no pones documento ni nombre del tercero, queda como "Sin tercero" para completarlo después.'],
+    leer:o=>{ const tx=String(o.tipo||''), cart=esCarteraTexto(o.tipo,o.categoria,o.concepto);
+      const tp= /pag|egres|gast|salid|dad[oa]|entregad|hech[oa]|prest[eé]/i.test(tx)? 'egreso' : /ingres|cobr|entrad|recib/i.test(tx)? 'ingreso' : cart? 'egreso' : null;
       if(!tp) return 'el tipo debe ser pago o ingreso'; if(!o.cuenta) return 'falta la cuenta'; const c=cuentaImp(o.cuenta,'efectivo');
       if(!(toN(o.valor)>0)) return 'falta el valor'; const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
       const py=proyImp(o.proyecto);
-      let ter=null, tobj=null; if(docKey(o.tercero_documento)){ const pv=terceroPorDoc('proveedores',o.tercero_documento), cl=pv? null : terceroPorDoc('clientes',o.tercero_documento);
-        tobj= pv||cl||pendTercero(tp==='egreso'?'proveedores':'clientes',o.tercero_documento,o.tercero);
-        ter={tipo: (pv||(!cl&&tp==='egreso'))? 'proveedor' : 'cliente', o:tobj}; }
-      return {tipo:tp, c:c, _t3:tobj, valor:toN(o.valor), fecha:f||todayISO(), concepto:o.concepto||'', categoria:normTxt(o.categoria||'otros'), ter:ter, proyecto:py||'',
-        _t:(tp==='egreso'?'Pago':'Ingreso')+' · '+(o.concepto||'')+' · '+money(toN(o.valor))}; },
-    aplicar:l=>{ l.forEach(x=>{ const tid=x.ter? x.ter.tipo+':'+x.ter.o.id : '', tnom=x.ter? x.ter.o.nombre : '';
+      let ter=null, tobj=null;
+      /* en anticipos/préstamos: quien te debe = cliente, a quien le debes = proveedor (al revés que en pagos normales) */
+      const collNuevo= cart? (tp==='egreso'?'clientes':'proveedores') : (tp==='egreso'?'proveedores':'clientes');
+      if(docKey(o.tercero_documento)){ const pv=terceroPorDoc('proveedores',o.tercero_documento), cl=pv? null : terceroPorDoc('clientes',o.tercero_documento);
+        tobj= pv||cl||pendTercero(collNuevo,o.tercero_documento,o.tercero); }
+      else if(o.tercero){ tobj=buscaPorNombre('proveedores',o.tercero)||buscaPorNombre('clientes',o.tercero)||null; }
+      if(tobj) ter={tipo: (tobj.nit!==undefined)? 'proveedor' : 'cliente', o:tobj};
+      const nomSuelto= !tobj? (String(o.tercero||'').trim()||'Sin tercero') : '';
+      const cat= cart && !esCategoriaCartera(o.categoria)? (/prest/i.test(normTxt(o.tipo+' '+o.categoria+' '+o.concepto))? 'préstamo' : 'anticipo') : normTxt(o.categoria||'otros');
+      /* ¿abona a una deuda al revés que ya existe con ese tercero? */
+      let abona=null;
+      if(cart){ const opuesto= tp==='egreso'? 'cxp' : 'cxc', mio= tp==='egreso'? 'cxc' : 'cxp', tid=ter? ter.tipo+':'+ter.o.id : '';
+        const kd= tobj? tobj.id : 'n:'+normTxt(nomSuelto), D=_NUEVOS.deudas[kd]=_NUEVOS.deudas[kd]||{cxc:0,cxp:0};
+        const reales=docsCarteraTer(opuesto,tid,nomSuelto);
+        let disp=round(sum(reales,saldoDoc)+D[opuesto],2), v=toN(o.valor);
+        if(disp>0.5){ const usa=Math.min(disp,v); abona=reales.map(d=>d.no).concat(D[opuesto]>0.5? ['de este archivo'] : []);
+          D[opuesto]=round(Math.max(0,D[opuesto]-Math.max(0,usa-sum(reales,saldoDoc))),2); v=round(v-usa,2); }
+        D[mio]=round(D[mio]+v,2); }
+      const quien= tobj? tobj.nombre : (cart? nomSuelto : '');
+      return {tipo:tp, c:c, _t3:tobj, plazo:toN(o.plazo_dias)||30, valor:toN(o.valor), fecha:f||todayISO(), concepto:o.concepto||'', categoria:cat, cart:cart, abona:abona,
+        ter:ter, nomSuelto:nomSuelto, proyecto:py||'',
+        _t:(cart? (abona? (tp==='egreso'?'Abona a lo que le debes':'Cobra lo que te debe')+' ('+abona.join(', ')+')' : (tp==='egreso'?'➜ Por cobrar':'➜ Por pagar')+' ('+cat+')')
+                 : (tp==='egreso'?'Pago':'Ingreso'))+(quien? ' · '+quien : '')+(o.concepto? ' · '+o.concepto : '')+' · '+money(toN(o.valor))}; },
+    aplicar:l=>{ let nd=0, na=0; l.forEach(x=>{ const tid=x.ter? x.ter.tipo+':'+x.ter.o.id : '', tnom=x.ter? x.ter.o.nombre : x.nomSuelto;
+        if(x.cart){
+          let resto=round(x.valor,2);
+          { docsCarteraTer(x.tipo==='egreso'?'cxp':'cxc',tid,x.nomSuelto).forEach(d=>{ if(resto<=0.004) return; const v=Math.min(resto,saldoDoc(d)); if(v<=0.004) return;
+              const ab=abonarDocs(d.tipo,[{doc:d,monto:v}],x.c.id,x.c.medio||'efectivo',(x.concepto||'')+' (Excel)');
+              ab.forEach(a=>{ a.fecha=fechaTs(x.fecha); put('abonos',a); });
+              S.movimientos.filter(m=>m.refId===d.id && m.refTipo===d.tipo && !m.importado).forEach(m=>{ m.fecha=fechaTs(x.fecha); m.importado=true; put('movimientos',m); });
+              resto=round(resto-v,2); na++; }); }
+          if(resto>0.004){ crearDocCartera(x.tipo,resto,x.fecha,x.plazo,tid,tnom,x.concepto,x.categoria,x.c.id,x.proyecto,'Cargado desde Excel'); nd++; }
+          return; }
         const m={id:uid('mv'),fecha:fechaTs(x.fecha),cuentaId:x.c.id,tipo:x.tipo,monto:round(x.valor,2),concepto:x.concepto,categoria:x.categoria,
-          refTipo:'',refId:'',terceroId:tid,terceroNombre:tnom,usuarioId:S.user?S.user.id:'',turnoId:'',importado:true};
+          refTipo:'',refId:'',terceroId:tid,terceroNombre:tid? tnom : '',usuarioId:S.user?S.user.id:'',turnoId:'',importado:true};
         if(x.proyecto) m.proyectoId=x.proyecto; put('movimientos',m); });
-      return l.length+' movimientos registrados'; }}
+      return l.length+' movimientos registrados'+(nd? ' · '+nd+' anticipos/préstamos quedaron por cobrar o por pagar' : '')+(na? ' · '+na+' abonos a deudas existentes' : ''); }}
 };
+/* anticipo, adelanto o préstamo escrito en cualquier columna */
+function esCarteraTexto(){ for(let i=0;i<arguments.length;i++){ const n=normTxt(arguments[i]||''); if(/anticip|adelant|prestam/.test(n)) return true; } return false; }
+/* crea el documento por cobrar (pago) o por pagar (ingreso) y su movimiento de caja */
+function docsCarteraTer(tipo,tid,nom){
+  return S.otrosdocs.filter(d=>d.tipo===tipo && d.estado!=='anulado' && saldoDoc(d)>0.5 && esCarteraTexto(d.categoria,d.concepto) &&
+    (tid? d.terceroId===tid : normTxt(d.terceroNombre||'')===normTxt(nom||''))).sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
+}
+function crearDocCartera(tipoMov,valor,fecha,plazo,tid,tnom,concepto,cat,cuentaId,proyecto,nota,movExistente){
+  const esCxc=tipoMov==='egreso', tipo=esCxc?'cxc':'cxp';
+  const d={id:uid('od'), no:nextNo(tipo, esCxc?'PC-':'PP-'), tipo:tipo, esOtro:true, fecha:fecha, terceroId:tid||'', terceroNombre:tnom||'Sin tercero',
+    concepto: concepto || (esCxc? 'Anticipo / préstamo dado' : 'Anticipo / préstamo recibido'), total:round(valor,2),
+    vence:dateAdd(fecha,plazo||30), estado:'pendiente', categoria:cat||'anticipo', cuentaId:cuentaId||'', medioPago:'', nota:nota||'',
+    usuarioId:S.user?S.user.id:''};
+  if(proyecto) d.proyectoId=proyecto;
+  put('otrosdocs',d);
+  const m=movExistente || {id:uid('mv'),fecha:fechaTs(fecha),cuentaId:cuentaId,tipo:tipoMov,monto:round(valor,2),usuarioId:S.user?S.user.id:'',turnoId:'',importado:true};
+  Object.assign(m,{concepto:(esCxc?'Anticipo ':'Préstamo ')+d.no+' · '+d.terceroNombre+(concepto?' · '+concepto:''),categoria:cat||'anticipo',
+    refTipo:tipo,refId:d.id,terceroId:tid||'',terceroNombre:d.terceroNombre});
+  if(proyecto) m.proyectoId=proyecto;
+  put('movimientos',m);
+  return d;
+}
+/* Arregla lo que ya se subió antes como pago o ingreso suelto: si dice anticipo o préstamo, lo pasa a por cobrar / por pagar */
+function repararAnticipos(silencio){
+  const ms=S.movimientos.filter(m=>!m.refTipo && (m.tipo==='egreso'||m.tipo==='ingreso') && m.categoria!=='traslado' && esCarteraTexto(m.categoria,m.concepto));
+  if(!ms.length) return 0;
+  ms.forEach(m=>{ const cat= esCategoriaCartera(m.categoria)? m.categoria : (/prest/.test(normTxt(m.categoria+' '+m.concepto))? 'préstamo' : 'anticipo');
+    crearDocCartera(m.tipo,m.monto,dISO(m.fecha),30,m.terceroId,m.terceroNombre,m.concepto,cat,m.cuentaId,m.proyectoId,'Pasado a cartera: venía como '+(m.tipo==='egreso'?'pago':'ingreso')+' suelto',m); });
+  if(!silencio) setTimeout(()=>toast('Se pasaron '+ms.length+' anticipos o préstamos que estaban como pagos o ingresos sueltos a Por cobrar / Por pagar','ok',9000),900);
+  return ms.length;
+}
 function importarDocs(tipo,l){
   const esC=tipo==='cxc';
   l.forEach(x=>{ const t=x.ter;
@@ -3212,14 +3280,16 @@ function mImportarModulo(lista,sel){
         const d=IMPORTADORES[k];
         if(d.caja && !cajaAbiertaAhora()){ closeModal(); return exigirCaja('subir ventas'); }
         let msg='', nn=(plan._nuevos||[]).length;
-        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
+        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); repararAnticipos(true); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
         closeModal(); render(); toast('Listo · '+d.titulo+': '+msg,'ok',7000);
       };
     }});
 }
 function botonExcelHTML(){ return (IMP_POR_VISTA[S.view] && puedeEditar())? '<button class="btn sm" id="tb_xl" title="Subir información desde Excel (y descargar el modelo)">📥 Excel</button>' : ''; }
 
-function topact(html){ $('#topact').innerHTML=html+botonExcelHTML();
+let _repAnt=false;
+function topact(html){
+  if(!_repAnt && S.user && S.movimientos){ _repAnt=true; try{ repararAnticipos(); }catch(e){ console.error(e); } } $('#topact').innerHTML=html+botonExcelHTML();
   const b=$('#tb_xl'); if(b) b.onclick=()=>{ const l=IMP_POR_VISTA[S.view];
     let sel=null; if(S.view==='clientes'){ const on=$('#ktabs .tabs button.on'); if(on && on.dataset.t==='pro') sel='proveedores'; }
     mImportarModulo(l,sel); }; }
@@ -8386,7 +8456,7 @@ function mMovimiento0(){
           '<div class="f"><label>Concepto</label><input id="co" placeholder="Detalle de este movimiento"></div></div>'+
         '<div id="avcart" class="card hide" style="background:var(--info-soft,var(--panel2));margin-bottom:10px">'+
           '<div class="bd"><b id="avt"></b><div class="tiny" id="avd" style="margin-top:4px"></div>'+
-          '<div class="f" style="margin-top:8px"><label>¿A cuántos días lo debe devolver?</label>'+
+          '<div class="f" style="margin-top:8px"><label id="avplzlb">¿A cuántos días lo debe devolver?</label>'+
           '<input id="plz" type="number" value="30" style="max-width:110px"></div></div></div></div>'+
       /* 6) traslado */
       '<div id="trasbox" class="hide grid" style="grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">'+
@@ -8491,8 +8561,9 @@ function mMovimiento0(){
         const esCobrar = t==='egreso';
         $('#avt',m).textContent = esCobrar? '📗 Se crea una CUENTA POR COBRAR' : '📕 Se crea una CUENTA POR PAGAR';
         $('#avd',m).textContent = esCobrar
-          ? 'La plata sale y queda anotada en Cartera como un documento por cobrarle a esa persona.'
-          : 'La plata entra y queda anotada en Cartera como un documento que debes devolver.';
+          ? 'La plata sale y queda en Cartera ▸ Por cobrar: esa persona te la debe (anticipo que diste o préstamo que hiciste). No cuenta como gasto.'
+          : 'La plata entra y queda en Tesorería ▸ Por pagar: tú la debes (anticipo que te dieron o préstamo que recibiste). No cuenta como ingreso.';
+        const lp=$('#avplzlb',m); if(lp) lp.textContent= esCobrar? '¿A cuántos días te lo deben devolver?' : '¿A cuántos días lo debes devolver?';
       }
       function pintaFP(){
         const cr=permiteCredito();
