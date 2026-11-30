@@ -1,0 +1,2156 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b211f">
+<title>Sistema POS</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --asfalto: #1b211f;   /* fondo */
+  --panel: #242c29;
+  --panel2: #2e3834;
+  --linea: #3b4742;
+  --texto: #e8ece6;
+  --tenue: #9aa69f;
+  --carton: #c9a56b;    /* acento principal: cartón kraft */
+  --verde: #4caf7a;
+  --rojo: #d9534f;
+  --ambar: #e0a43a;
+  --azul: #5b9bd5;
+  --radio: 6px;
+  --f-texto: "Barlow", "Segoe UI", system-ui, sans-serif;
+  --f-titulo: "Barlow Semi Condensed", "Barlow", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--asfalto); color: var(--texto); font: 15px/1.45 var(--f-texto); }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--carton); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* ---------- Pantallas de acceso ---------- */
+.acceso { min-height: 100%; display: grid; place-items: center; padding: 24px; }
+.acceso form { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--linea);
+  border-radius: 10px; padding: 28px; display: grid; gap: 14px; }
+.acceso h1 { font: 700 28px/1.1 var(--f-titulo); margin: 0; }
+.acceso p { margin: 0; color: var(--tenue); }
+.acceso textarea { min-height: 180px; font: 13px/1.4 Consolas, monospace; }
+
+/* ---------- Estructura ---------- */
+#app { display: grid; grid-template-columns: 232px 1fr; height: 100%; }
+#menu { background: var(--panel); border-right: 1px solid var(--linea); overflow-y: auto; padding: 18px 12px; }
+#menu .marca { font: 700 21px/1.1 var(--f-titulo); color: var(--carton); padding: 0 8px 14px; border-bottom: 1px solid var(--linea); margin-bottom: 8px; }
+#menu .grupo { color: var(--tenue); font-size: 12.5px; padding: 14px 8px 4px; }
+#menu button { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: none; border: 0;
+  padding: 8px 10px; border-radius: var(--radio); cursor: pointer; color: var(--texto); }
+#menu button:hover { background: var(--panel2); }
+#menu button.activo { background: var(--panel2); box-shadow: inset 3px 0 0 var(--carton); }
+#principal { display: flex; flex-direction: column; min-width: 0; height: 100%; }
+#barra { display: flex; align-items: center; gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--linea); flex-wrap: wrap; }
+#barra h2 { font: 700 24px/1.1 var(--f-titulo); margin: 0; flex: 1; min-width: 160px; }
+#acciones { display: flex; gap: 8px; flex-wrap: wrap; }
+#vista { flex: 1; overflow: auto; padding: 18px 22px 40px; }
+#btn-menu { display: none; }
+
+/* Indicador de sincronización: el elemento protagonista */
+#sync { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--linea); font-size: 13.5px; white-space: nowrap; }
+#sync::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--tenue); }
+#sync.ok::before { background: var(--verde); }
+#sync.pend::before { background: var(--ambar); animation: latido 1.2s infinite; }
+#sync.off { border-color: var(--ambar); color: var(--ambar); }
+#sync.off::before { background: var(--ambar); }
+@keyframes latido { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { #sync.pend::before { animation: none; } }
+#refrescar { border-color: var(--azul); color: var(--azul); }
+
+/* ---------- Controles ---------- */
+.btn { border: 1px solid var(--linea); background: var(--panel2); padding: 8px 14px; border-radius: var(--radio);
+  cursor: pointer; font-weight: 500; white-space: nowrap; }
+.btn:hover { border-color: var(--tenue); }
+.btn.pri { background: var(--carton); border-color: var(--carton); color: #1b1a14; font-weight: 600; }
+.btn.ok { background: var(--verde); border-color: var(--verde); color: #0e1f15; font-weight: 600; }
+.btn.peligro { color: #ffb3b0; border-color: #7a3533; }
+.btn.grande { padding: 12px 22px; font-size: 16.5px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+input, select, textarea { background: var(--asfalto); border: 1px solid var(--linea); border-radius: var(--radio);
+  padding: 8px 10px; min-width: 0; }
+input[readonly] { color: var(--tenue); }
+input:focus, select:focus, textarea:focus { border-color: var(--carton); outline: none; }
+.fila { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+.campo { display: grid; gap: 4px; }
+.campo > span { font-size: 13px; color: var(--tenue); }
+.campo.ancho { flex: 1; min-width: 220px; }
+.nota { color: var(--tenue); font-size: 13.5px; }
+.dato { font: 600 15px var(--f-titulo); color: var(--carton); }
+.caja { background: var(--panel); border: 1px solid var(--linea); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+.caja h3 { font: 600 17px var(--f-titulo); margin: 0 0 12px; }
+.total-grande { font: 700 30px/1.1 var(--f-titulo); }
+.pos { color: var(--verde); } .neg { color: var(--rojo); } .alerta { color: var(--ambar); }
+
+/* Buscador tipo Google */
+.busc-lista { position: fixed; z-index: 1000; background: var(--panel2); border: 1px solid var(--carton);
+  border-radius: var(--radio); max-height: 300px; overflow-y: auto; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+.busc-lista div { padding: 7px 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.busc-lista div.sel { background: #3d4a44; }
+.busc-lista div.vacio { color: var(--tenue); cursor: default; }
+
+/* Tablas */
+.tabla-busca { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.tabla-busca input { width: min(420px, 100%); }
+.tabla-scroll { overflow: auto; border: 1px solid var(--linea); border-radius: 8px; max-height: 62vh; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--linea); text-align: left; white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--panel2); font-weight: 600; font-size: 13.5px; z-index: 1; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+td.c, th.c { text-align: center; }
+tbody tr { cursor: default; }
+tbody tr:hover { background: #28312e; }
+tbody tr.sel { background: #3a463f; }
+td.envolver { white-space: normal; min-width: 180px; }
+
+/* Inicio */
+.resumen { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 22px; }
+.resumen div { background: var(--panel); border: 1px solid var(--linea); border-radius: 10px; padding: 14px 16px; }
+.resumen b { display: block; font: 700 clamp(19px, 1.9vw, 27px)/1.15 var(--f-titulo); white-space: nowrap; }
+.resumen span { color: var(--tenue); font-size: 13.5px; }
+.accesos { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.accesos button { text-align: left; padding: 16px; border-radius: 10px; border: 1px solid var(--linea);
+  background: var(--panel); cursor: pointer; font: 600 17px var(--f-titulo); }
+.accesos button:hover { border-color: var(--carton); }
+.accesos small { display: block; font: 400 13px var(--f-texto); color: var(--tenue); margin-top: 3px; }
+
+/* Pestañas */
+.pestanas { display: flex; gap: 4px; border-bottom: 1px solid var(--linea); margin-bottom: 12px; flex-wrap: wrap; }
+.pestanas button { background: none; border: 0; padding: 9px 14px; cursor: pointer; color: var(--tenue); border-bottom: 2px solid transparent; }
+.pestanas button.activo { color: var(--texto); border-bottom-color: var(--carton); }
+
+/* Ventanas modales */
+.capa { position: fixed; inset: 0; background: rgba(8,10,9,.66); display: grid; place-items: center; padding: 16px; z-index: 500; }
+.modal { background: var(--panel); border: 1px solid var(--linea); border-radius: 10px; width: min(720px, 100%);
+  max-height: 92vh; display: flex; flex-direction: column; }
+.modal.ancho { width: min(1060px, 100%); }
+.modal header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--linea); }
+.modal header h3 { margin: 0; font: 700 20px var(--f-titulo); }
+.modal header button { background: none; border: 0; font-size: 22px; cursor: pointer; color: var(--tenue); }
+.modal .cuerpo { padding: 16px 18px; overflow: auto; }
+.modal footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--linea); flex-wrap: wrap; }
+
+/* Avisos */
+#avisos { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 2000; max-width: min(420px, 92vw); }
+#avisos div { background: var(--panel2); border: 1px solid var(--linea); border-left: 4px solid var(--verde);
+  padding: 10px 14px; border-radius: var(--radio); box-shadow: 0 6px 18px rgba(0,0,0,.4); }
+#avisos div.error { border-left-color: var(--rojo); }
+#avisos div.alerta { border-left-color: var(--ambar); }
+.barra-prog { height: 10px; background: var(--asfalto); border-radius: 5px; overflow: hidden; border: 1px solid var(--linea); }
+.barra-prog i { display: block; height: 100%; background: var(--carton); width: 0; transition: width .2s; }
+
+#impresion { position: fixed; width: 0; height: 0; border: 0; visibility: hidden; }
+
+@media (max-width: 860px) {
+  #app { grid-template-columns: 1fr; }
+  #menu { position: fixed; inset: 0 30% 0 0; z-index: 600; transform: translateX(-102%); transition: transform .2s; }
+  #menu.abierto { transform: none; box-shadow: 0 0 0 100vw rgba(0,0,0,.5); }
+  #btn-menu { display: inline-block; }
+  #vista { padding: 14px; }
+}
+</style>
+</head>
+<body>
+
+<!-- Paso 1: configurar Firebase (solo la primera vez en cada equipo, si no se dejó fija en el código) -->
+<div id="pantalla-config" class="acceso" hidden>
+  <form id="form-config">
+    <h1>Conectar con Firebase</h1>
+    <p>Pegue aquí la configuración de su proyecto. La encuentra en la consola de Firebase, en Configuración del proyecto, en la sección Tus apps.</p>
+    <textarea id="txt-config" placeholder='const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", ... };' required></textarea>
+    <button class="btn pri grande">Guardar y continuar</button>
+  </form>
+</div>
+
+<!-- Paso 2: iniciar sesión -->
+<div id="pantalla-login" class="acceso" hidden>
+  <form id="form-login">
+    <h1>Sistema POS</h1>
+    <p>Ingrese con el usuario creado en Firebase.</p>
+    <label class="campo"><span>Correo</span><input id="login-correo" type="email" autocomplete="username" required></label>
+    <label class="campo"><span>Contraseña</span><input id="login-clave" type="password" autocomplete="current-password" required></label>
+    <button class="btn pri grande">Entrar</button>
+    <p id="login-error" class="neg" hidden></p>
+    <button type="button" id="btn-reconfig" class="btn">Cambiar proyecto de Firebase</button>
+  </form>
+</div>
+
+<!-- Paso 3: cargando datos -->
+<div id="pantalla-carga" class="acceso" hidden>
+  <form onsubmit="return false">
+    <h1>Preparando datos</h1>
+    <p id="carga-texto">Leyendo la copia guardada en este equipo…</p>
+    <div class="barra-prog"><i id="carga-barra"></i></div>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <nav id="menu" aria-label="Módulos"></nav>
+  <div id="principal">
+    <header id="barra">
+      <button id="btn-menu" class="btn" aria-label="Abrir menú">☰</button>
+      <h2 id="titulo">Inicio</h2>
+      <div id="acciones"></div>
+      <button id="refrescar" class="btn" hidden>Hay cambios de otro equipo · Actualizar</button>
+      <span id="sync" class="pend">Conectando…</span>
+    </header>
+    <main id="vista"></main>
+  </div>
+</div>
+
+<div id="avisos" aria-live="polite"></div>
+<iframe id="impresion" title="Impresión"></iframe>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
+  collection, doc, getDocsFromCache, onSnapshot, query, where, writeBatch, serverTimestamp, increment,
+  waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+/* =====================================================================
+   CONFIGURACIÓN
+   Si pega aquí la configuración de Firebase, ningún equipo tendrá que
+   pegarla a mano. Si la deja en null, el programa la pide la primera vez.
+   ===================================================================== */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDnOWpnA7UyXPABWhVMy41cax35S0JV3L4",
+  authDomain: "posarmi.firebaseapp.com",
+  projectId: "posarmi",
+  storageBucket: "posarmi.firebasestorage.app",
+  messagingSenderId: "856820304623",
+  appId: "1:856820304623:web:f981d8e6bf80b29119291a"
+};
+const CLAVE_POR_DEFECTO = "JORGE123";
+const EMPRESAS_DEFECTO = ["ARMI", "COOMETAL"];
+
+/* =====================================================================
+   UTILIDADES
+   ===================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+function el(tag, attrs = {}, ...hijos) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k === "style") e.style.cssText = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value") e.value = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const h of hijos.flat()) if (h !== null && h !== undefined && h !== false) e.append(h instanceof Node ? h : String(h));
+  return e;
+}
+const num = v => { const n = parseFloat(String(v ?? "").replace(/[$\s]/g, "").replace(/,/g, "")); return isFinite(n) ? n : 0; };
+const fmt = n => "$ " + Math.round(num(n)).toLocaleString("es-CO");
+const fmtK = (n, d = 1) => num(n).toLocaleString("es-CO", { minimumFractionDigits: 0, maximumFractionDigits: d });
+const pad = n => String(n).padStart(2, "0");
+function ahora(seg = false) {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}` + (seg ? `:${pad(d.getSeconds())}` : "");
+}
+const hoy = () => ahora().slice(0, 10);
+const inicioMes = () => hoy().slice(0, 8) + "01";
+function normalizar(t) { return String(t ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function coincide(busqueda, ...campos) {
+  const palabras = normalizar(busqueda).split(/\s+/).filter(Boolean);
+  if (!palabras.length) return true;
+  const texto = normalizar(campos.filter(c => c !== null && c !== undefined).join(" "));
+  return palabras.every(p => texto.includes(p));
+}
+async function sha256(t) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(t)));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function nuevoId() {
+  if (crypto.randomUUID) return crypto.randomUUID().replace(/-/g, "").slice(0, 20);
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+}
+const idSeguro = id => String(id ?? "").trim().replace(/\//g, "%2F") || "_";
+const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+/* =====================================================================
+   DATOS EN MEMORIA + FIREBASE (MODO HÍBRIDO)
+   Cada colección vive en memoria. Firebase guarda una copia en este
+   equipo (IndexedDB): sin internet todo sigue funcionando y los cambios
+   se suben solos al volver la conexión.
+   ===================================================================== */
+const COLS = ["config", "empresas", "grupos", "productos", "terceros", "vehiculos", "lotes", "facturas",
+              "pagos", "bascula", "remisiones", "docs_pp", "cxc", "arqueos"];
+const DB = Object.fromEntries(COLS.map(c => [c, new Map()]));
+const lista = c => [...DB[c].values()];
+const obt = (c, id) => (id === undefined || id === null) ? undefined : DB[c].get(String(id));
+let fs = null, auth = null;
+const INC = n => ({ __inc: n });
+let pendientes = 0, sincronizadoInicial = false;
+
+function limpiar(o) {
+  const r = {};
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && k !== "_id") r[k] = v;
+  return r;
+}
+
+class Tx {
+  /* Agrupa cambios: se aplican al instante en memoria y se envían a Firebase
+     en un solo lote. Sin internet quedan guardados y se envían después. */
+  constructor() { this.ops = []; }
+  set(c, id, data) {
+    id = String(id || nuevoId());
+    const d = limpiar(data);
+    DB[c].set(id, { ...d, _id: id });
+    this.ops.push({ t: "set", c, id, d });
+    return id;
+  }
+  upd(c, id, data) {
+    id = String(id);
+    const cur = DB[c].get(id) || { _id: id };
+    const nuevo = { ...cur };
+    for (const [k, v] of Object.entries(data)) nuevo[k] = (v && v.__inc !== undefined) ? num(cur[k]) + v.__inc : v;
+    DB[c].set(id, nuevo);
+    this.ops.push({ t: "upd", c, id, d: data });
+  }
+  del(c, id) {
+    id = String(id);
+    DB[c].delete(id);
+    this.ops.push({ t: "upd", c, id, d: { _del: true } });
+  }
+  commit() {
+    const ops = this.ops; this.ops = [];
+    for (let i = 0; i < ops.length; i += 450) {
+      const b = writeBatch(fs);
+      for (const op of ops.slice(i, i + 450)) {
+        const ref = doc(fs, op.c, op.id);
+        if (op.t === "set") b.set(ref, { ...op.d, _u: serverTimestamp() });
+        else {
+          const d = {};
+          for (const [k, v] of Object.entries(op.d)) d[k] = (v && v.__inc !== undefined) ? increment(v.__inc) : v;
+          d._u = serverTimestamp();
+          b.set(ref, d, { merge: true });
+        }
+      }
+      pendientes++; pintarSync();
+      b.commit().then(() => { pendientes--; pintarSync(); })
+        .catch(e => { pendientes--; pintarSync(); aviso("Firebase rechazó un cambio: " + e.message, "error"); });
+    }
+  }
+}
+
+function pintarSync() {
+  const s = $("#sync");
+  if (!s) return;
+  if (!navigator.onLine) { s.className = "off"; s.textContent = pendientes ? `Sin internet · ${pendientes} cambio(s) guardados en este equipo` : "Sin internet · trabajando en este equipo"; }
+  else if (pendientes || !sincronizadoInicial) { s.className = "pend"; s.textContent = "Sincronizando…"; }
+  else { s.className = "ok"; s.textContent = "En línea · todo guardado"; }
+}
+addEventListener("online", () => { pintarSync(); vigilarPendientes(); });
+addEventListener("offline", pintarSync);
+function vigilarPendientes() {
+  if (!fs) return;
+  sincronizadoInicial = false; pintarSync();
+  waitForPendingWrites(fs).then(() => { sincronizadoInicial = true; pintarSync(); }).catch(() => {});
+}
+
+let hayCambiosRemotos = false;
+function marcarCambiosRemotos() {
+  if (hayCambiosRemotos) return;
+  hayCambiosRemotos = true;
+  $("#refrescar").hidden = false;
+}
+
+async function cargarDatos(progreso) {
+  /* 1. Lee la copia guardada en este equipo (no cuesta lecturas en Firebase). */
+  const maxU = {};
+  let i = 0;
+  for (const c of COLS) {
+    progreso(`Leyendo ${c} desde este equipo…`, (++i / COLS.length) * 50);
+    try {
+      const snap = await getDocsFromCache(collection(fs, c));
+      snap.forEach(d => {
+        const data = d.data();
+        if (data._u && (!maxU[c] || data._u.toMillis() > maxU[c].toMillis())) maxU[c] = data._u;
+        if (data._del) DB[c].delete(d.id); else DB[c].set(d.id, { ...data, _id: d.id });
+      });
+    } catch (e) { /* sin copia local todavía */ }
+  }
+  /* 2. Escucha solo lo que cambió desde la última vez (ahorra lecturas). */
+  const primeras = COLS.map(c => new Promise(resolver => {
+    let primera = true;
+    const q = maxU[c] ? query(collection(fs, c), where("_u", ">", maxU[c])) : collection(fs, c);
+    onSnapshot(q, snap => {
+      let remoto = false;
+      snap.docChanges().forEach(ch => {
+        if (ch.type === "removed") return;
+        const data = ch.doc.data();
+        if (data._del) DB[c].delete(ch.doc.id); else DB[c].set(ch.doc.id, { ...data, _id: ch.doc.id });
+        if (!ch.doc.metadata.hasPendingWrites) remoto = true;
+      });
+      if (primera) { primera = false; resolver(); }
+      else if (remoto) marcarCambiosRemotos();
+    }, err => { console.warn(c, err); if (primera) { primera = false; resolver(); } });
+  }));
+  progreso("Buscando cambios en la nube…", 60);
+  // Sin internet no esperamos a la nube: se trabaja con la copia local.
+  await Promise.race([Promise.all(primeras), new Promise(r => setTimeout(r, navigator.onLine ? 20000 : 1500))]);
+  progreso("Listo", 100);
+  vigilarPendientes();
+}
+
+/* =====================================================================
+   COMPONENTES DE PANTALLA
+   ===================================================================== */
+function aviso(msg, tipo = "") {
+  const d = el("div", { class: tipo, text: msg });
+  $("#avisos").append(d);
+  setTimeout(() => d.remove(), tipo === "error" ? 9000 : 4500);
+}
+
+let vistaActual = null;
+function vista(titulo, acciones = []) {
+  $("#titulo").textContent = titulo;
+  const acc = $("#acciones"); acc.innerHTML = "";
+  acciones.filter(Boolean).forEach(a => acc.append(boton(a)));
+  const v = $("#vista"); v.innerHTML = ""; v.scrollTop = 0;
+  $("#menu").classList.remove("abierto");
+  return v;
+}
+function boton({ t, on, tipo = "", title, disabled }) {
+  return el("button", { class: "btn " + tipo, type: "button", onclick: on, title, disabled }, t);
+}
+const campo = (etiqueta, control, clase = "") => el("label", { class: "campo " + clase }, el("span", { text: etiqueta }), control.el || control);
+const entrada = (attrs = {}) => el("input", attrs);
+function selector(opciones, valor) {
+  const s = el("select");
+  opciones.forEach(o => s.append(el("option", { value: Array.isArray(o) ? o[0] : o, text: Array.isArray(o) ? o[1] : o })));
+  if (valor !== undefined) s.value = valor;
+  return s;
+}
+
+function modal(titulo, cuerpo, botones = [], ancho = false) {
+  const capa = el("div", { class: "capa" });
+  const caja = el("div", { class: "modal" + (ancho ? " ancho" : ""), role: "dialog", "aria-modal": "true" });
+  const cerrar = () => { capa.remove(); document.removeEventListener("keydown", esc_); };
+  const esc_ = e => { if (e.key === "Escape" && document.querySelector(".capa:last-of-type") === capa) cerrar(); };
+  document.addEventListener("keydown", esc_);
+  caja.append(
+    el("header", {}, el("h3", { text: titulo }), el("button", { "aria-label": "Cerrar", onclick: cerrar, type: "button" }, "×")),
+    el("div", { class: "cuerpo" }, cuerpo),
+    botones.length ? el("footer", {}, botones.map(b => boton({ ...b, on: () => b.on(cerrar) }))) : null
+  );
+  capa.append(caja);
+  document.body.append(capa);
+  setTimeout(() => { const f = caja.querySelector("input:not([readonly]), select, textarea"); f && f.focus(); }, 30);
+  return { cerrar, caja };
+}
+function confirmar(msg, si = "Sí, continuar") {
+  return new Promise(res => {
+    modal("Confirmar", el("p", { style: "white-space:pre-line;margin:0", text: msg }),
+      [{ t: "Cancelar", on: c => { c(); res(false); } }, { t: si, tipo: "pri", on: c => { c(); res(true); } }]);
+  });
+}
+function pedirTexto(titulo, etiqueta, valor = "", tipo = "text") {
+  return new Promise(res => {
+    const i = entrada({ type: tipo, value: valor, step: "any" });
+    const ok = c => { c(); res(i.value); };
+    i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); ok(m.cerrar); } });
+    const m = modal(titulo, campo(etiqueta, i), [{ t: "Cancelar", on: c => { c(); res(null); } }, { t: "Aceptar", tipo: "pri", on: ok }]);
+  });
+}
+async function pedirClave() {
+  const v = await pedirTexto("Acceso restringido", "Clave de administrador", "", "password");
+  if (v === null || v === "") return false;
+  const guardada = (cfg().clave_admin) || await sha256(CLAVE_POR_DEFECTO);
+  if (await sha256(v) === guardada) return true;
+  aviso("Clave incorrecta", "error");
+  return false;
+}
+
+/* Buscador tipo Google: escribe código, nombre o cualquier palabra, en cualquier orden. */
+function buscador({ fuente, ph = "", onSel, ancho = 260, valor = "", alNoEncontrar }) {
+  const input = entrada({ placeholder: ph, value: valor, autocomplete: "off", style: `width:${ancho}px` });
+  const listaEl = el("div", { class: "busc-lista", hidden: true });
+  document.body.append(listaEl);
+  let datos = null, res = [], idx = 0;
+  const cerrar = () => { listaEl.hidden = true; };
+  const cargar = () => (datos ??= fuente().map(d => [String(d[0]), String(d[1]), String(d[2] ?? "")]));
+  function buscar(q) {
+    const qn = normalizar(q);
+    const prio = d => { const v = normalizar(d[0]); if (v === qn) return 0; if (v.startsWith(qn)) return 1;
+      return normalizar(d[1]).split(/\s+/).some(p => p.startsWith(qn)) ? 2 : 3; };
+    return cargar().filter(d => coincide(q, ...d)).map(d => [prio(d), d])
+      .sort((a, b) => a[0] - b[0] || a[1][1].localeCompare(b[1][1])).slice(0, 8).map(x => x[1]);
+  }
+  function pintar() {
+    listaEl.innerHTML = "";
+    if (!res.length) listaEl.append(el("div", { class: "vacio", text: "Sin resultados" }));
+    res.forEach((d, i) => listaEl.append(el("div", { class: i === idx ? "sel" : "", text: d[1],
+      onmousedown: e => { e.preventDefault(); elegir(d); }, onmousemove: () => { idx = i; marcar(); } })));
+    const r = input.getBoundingClientRect();
+    Object.assign(listaEl.style, { left: r.left + "px", top: (r.bottom + 2) + "px", minWidth: Math.max(r.width, 340) + "px" });
+    listaEl.hidden = false;
+  }
+  const marcar = () => [...listaEl.children].forEach((c, i) => c.classList.toggle("sel", i === idx));
+  function elegir(d) { input.value = d[0]; cerrar(); onSel && onSel(d[0], d[1]); }
+  function exacto() { const q = normalizar(input.value.trim()); const d = q && cargar().find(x => normalizar(x[0]) === q); if (d) elegir(d); return !!d; }
+  input.addEventListener("focus", () => { datos = null; });
+  input.addEventListener("input", () => { const q = input.value.trim(); if (!q) return cerrar(); res = buscar(q); idx = 0; pintar(); });
+  input.addEventListener("keydown", e => {
+    const abierta = !listaEl.hidden;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!abierta) { if (input.value.trim()) { res = buscar(input.value.trim()); idx = 0; pintar(); } return; }
+      idx = Math.max(0, Math.min(res.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1))); marcar();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (abierta && res.length) elegir(res[idx]);
+      else if (!exacto() && input.value.trim() && alNoEncontrar) alNoEncontrar(input.value.trim());
+    } else if (e.key === "Tab") { if (abierta && res.length) elegir(res[idx]); else exacto(); }
+    else if (e.key === "Escape") cerrar();
+  });
+  input.addEventListener("blur", () => setTimeout(cerrar, 150));
+  const obs = new MutationObserver(() => { if (!document.body.contains(input)) { listaEl.remove(); obs.disconnect(); } });
+  obs.observe(document.body, { childList: true, subtree: true });
+  return { el: input, input, get: () => input.value.trim(), poner: v => { input.value = v ?? ""; cerrar(); }, foco: () => input.focus() };
+}
+
+/* Tabla con buscador. cols: [{k, t, a:'r'|'c', f:(fila)=>texto, cls:(fila)=>clase}] */
+function tabla({ cols, filas, buscar = true, ph = "Buscar…", onDbl, max = 400, alto, extra, alCambiar }) {
+  let sel = null;
+  const input = entrada({ placeholder: ph, type: "search" });
+  const info = el("span", { class: "nota" });
+  const tbody = el("tbody");
+  const valor = (c, r) => c.f ? c.f(r) : r[c.k];
+  const tbl = el("table", {}, el("thead", {}, el("tr", {}, cols.map(c => el("th", { class: c.a || "", text: c.t })))), tbody);
+  const scroll = el("div", { class: "tabla-scroll", style: alto ? `max-height:${alto}` : null }, tbl);
+  let visibles = [];
+  function pintar() {
+    const q = input.value;
+    visibles = filas.filter(r => !q || coincide(q, ...cols.map(c => valor(c, r)), extra ? extra(r) : ""));
+    tbody.innerHTML = "";
+    visibles.slice(0, max).forEach(r => {
+      const tr = el("tr", { onclick: () => { sel = r; [...tbody.children].forEach(x => x.classList.remove("sel")); tr.classList.add("sel"); },
+        ondblclick: () => { sel = r; onDbl && onDbl(r); } },
+        cols.map(c => el("td", { class: [c.a, c.cls ? c.cls(r) : ""].filter(Boolean).join(" "), text: valor(c, r) ?? "" })));
+      if (r === sel) tr.classList.add("sel");
+      tbody.append(tr);
+    });
+    info.textContent = visibles.length > max ? `Mostrando ${max} de ${visibles.length}. Escriba para filtrar.` : `${visibles.length} registro(s)`;
+    alCambiar && alCambiar(visibles);
+  }
+  input.addEventListener("input", pintar);
+  pintar();
+  const cont = el("div", {}, buscar ? el("div", { class: "tabla-busca" }, input, info) : null, scroll);
+  return { el: cont, sel: () => sel, pintar, input, visibles: () => visibles,
+    setFilas: f => { filas = f; sel = null; pintar(); } };
+}
+function pedirSel(t, que = "un registro") {
+  const s = t.sel();
+  if (!s) aviso(`Seleccione ${que} de la lista.`, "alerta");
+  return s;
+}
+function pestanas(defs) {
+  const barra = el("div", { class: "pestanas" });
+  const cont = el("div");
+  defs.forEach(([nombre, render], i) => {
+    const b = el("button", { type: "button", text: nombre, onclick: () => {
+      [...barra.children].forEach(x => x.classList.remove("activo")); b.classList.add("activo");
+      cont.innerHTML = ""; cont.append(render());
+    } });
+    barra.append(b);
+    if (i === 0) setTimeout(() => b.click());
+  });
+  return el("div", {}, barra, cont);
+}
+
+/* Impresión: abre el diálogo de impresión del navegador (o "Guardar como PDF"). */
+function imprimir(cuerpoHtml, formato = "carta") {
+  const css = formato === "tirilla"
+    ? "@page{size:80mm auto;margin:3mm} body{width:74mm;font:12px/1.35 Arial,sans-serif}"
+    : "@page{size:letter;margin:14mm} body{font:12.5px/1.45 Arial,sans-serif}";
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>${css}
+    *{box-sizing:border-box} h1,h2,h3{margin:4px 0} .c{text-align:center} .r{text-align:right}
+    table{width:100%;border-collapse:collapse} th,td{padding:3px 4px;border-bottom:1px solid #999;text-align:left}
+    td.r,th.r{text-align:right} .linea{border-top:1px dashed #000;margin:6px 0} .caja{border:1px solid #000;padding:8px;margin:8px 0}
+    .firmas{display:flex;justify-content:space-around;margin-top:70px} .firmas div{border-top:1px solid #000;width:30%;text-align:center;padding-top:4px}
+    .salto{page-break-after:always} .grande{font-size:16px;font-weight:bold}</style></head><body>${cuerpoHtml}</body></html>`;
+  const f = $("#impresion");
+  f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { aviso("No se pudo imprimir: " + e.message, "error"); } };
+  f.srcdoc = html;
+}
+
+function descargar(nombre, contenido, tipo = "text/csv;charset=utf-8") {
+  const a = el("a", { href: URL.createObjectURL(new Blob([contenido], { type: tipo })), download: nombre });
+  document.body.append(a); a.click(); a.remove();
+}
+function exportarCSV(nombre, encabezados, filas) {
+  const celda = v => { const s = String(v ?? ""); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  descargar(nombre, "\ufeff" + [encabezados, ...filas].map(f => f.map(celda).join(";")).join("\n"));
+}
+
+/* =====================================================================
+   LÓGICA DEL NEGOCIO
+   ===================================================================== */
+const cfg = () => obt("config", "empresa") || {};
+const nomEmpresa = () => cfg().nombre || "SISTEMA POS";
+function empresas() {
+  const l = lista("empresas").map(e => e.nombre).filter(Boolean).sort();
+  return l.length ? l : [...EMPRESAS_DEFECTO];
+}
+const empresaDefecto = () => empresas().includes("ARMI") ? "ARMI" : empresas()[0];
+const selEmpresas = v => selector(empresas(), v || empresaDefecto());
+
+const tercero = id => obt("terceros", idSeguro(id));
+const nomTercero = id => tercero(id)?.nombre || (id ? String(id) : "---");
+const producto = cod => obt("productos", idSeguro(cod));
+function codPorNombre(nom) {
+  const n = normalizar(String(nom || "").trim());
+  return lista("productos").find(p => normalizar(String(p.nombre || "").trim()) === n)?.codigo;
+}
+
+/* Fuentes para los buscadores: [valor, texto visible, texto extra buscable] */
+const fuenteProductos = () => lista("productos").map(p => [p.codigo, `${p.codigo}  ·  ${p.nombre}  ·  ${fmt(p.precio_venta)}`, `${p.clasificacion || ""} ${p.producto_final || ""}`]);
+const fuenteTerceros = () => lista("terceros").map(t => [t.id, `${t.id}  ·  ${t.nombre}  ·  ${t.telefono || ""}`]);
+const fuenteEmpresas = () => empresas().map(e => [e, e]);
+const fuenteGrupos = () => lista("grupos").sort((a, b) => String(a.codigo).localeCompare(String(b.codigo))).map(g => [g.nombre, `${g.codigo}  ·  ${g.nombre}`]);
+
+function siguiente(c, filtro = () => true, campo = "consecutivo") {
+  let m = 0;
+  for (const r of DB[c].values()) if (filtro(r)) m = Math.max(m, num(r[campo]));
+  return m + 1;
+}
+
+/* ---------- Inventario PEPS ---------- */
+function stockMapa() {
+  const m = new Map();
+  for (const l of DB.lotes.values()) m.set(l.codigo_prod, (m.get(l.codigo_prod) || 0) + num(l.cantidad_actual));
+  return m;
+}
+const stock = cod => stockMapa().get(cod) || 0;
+function costoPromedio(cod) {
+  let v = 0, c = 0;
+  for (const l of DB.lotes.values()) if (l.codigo_prod === cod && num(l.cantidad_actual) > 0) { v += num(l.cantidad_actual) * num(l.costo_compra); c += num(l.cantidad_actual); }
+  return c ? v / c : 0;
+}
+function entradaLote(tx, cod, cant, costo = 0, fecha = ahora()) {
+  return tx.set("lotes", null, { codigo_prod: cod, cantidad_inicial: cant, cantidad_actual: cant, costo_compra: costo, fecha_ingreso: fecha });
+}
+/* Saca del lote más antiguo. Devuelve qué lotes tocó, para poder revertirlo exacto. */
+function salidaPEPS(tx, cod, cant) {
+  const lotes = lista("lotes").filter(l => l.codigo_prod === cod && num(l.cantidad_actual) > 0)
+    .sort((a, b) => String(a.fecha_ingreso).localeCompare(String(b.fecha_ingreso)));
+  const consumo = [];
+  let resta = cant;
+  for (const l of lotes) {
+    if (resta <= 0) break;
+    const usar = Math.min(num(l.cantidad_actual), resta);
+    tx.upd("lotes", l._id, { cantidad_actual: INC(-usar) });
+    consumo.push({ lote: l._id, cant: usar });
+    resta -= usar;
+  }
+  if (resta > 1e-9) {   // Faltante: queda un lote negativo
+    const id = tx.set("lotes", null, { codigo_prod: cod, cantidad_inicial: -resta, cantidad_actual: -resta, costo_compra: 0, fecha_ingreso: ahora() });
+    consumo.push({ lote: id, cant: resta });
+  }
+  return consumo;
+}
+function revertirConsumo(tx, consumo) {
+  for (const c of consumo || []) tx.upd("lotes", c.lote, { cantidad_actual: INC(c.cant) });
+}
+
+/* ---------- Saldos de terceros ---------- */
+function saldosTerceros() {
+  /* (+) nos debe / (-) le debemos */
+  const m = new Map();
+  const sumar = (id, v) => m.set(String(id), (m.get(String(id)) || 0) + v);
+  for (const t of DB.terceros.values()) sumar(t.id, num(t.saldo_prestamo));
+  for (const f of DB.facturas.values()) if (num(f.saldo) > 0) sumar(f.tercero_id, f.tipo === "VENTA" ? num(f.saldo) : -num(f.saldo));
+  for (const c of DB.cxc.values()) sumar(c.cliente, num(c.saldo_pendiente));
+  for (const d of DB.docs_pp.values()) sumar(d.tercero_id, -num(d.saldo));
+  return m;
+}
+const saldoTercero = id => saldosTerceros().get(String(id)) || 0;
+
+/* ---------- Pagos e ingresos ---------- */
+const refPago = (mod, n) => `${mod === "INGRESOS" ? "RI" : "CE"}-${n}`;
+function separarRefs(refs) {
+  const todas = String(refs || "").split(",").map(x => x.trim()).filter(Boolean);
+  return todas.filter(r => !/^REM-/i.test(r));
+}
+const esPrestamo = (grupo, obs) => /ANTICIPO|PRESTAMO|PRÉSTAMO/.test(`${grupo || ""} ${obs || ""}`.toUpperCase());
+
+function resolverDocs(mod, refs) {
+  const tipoFac = mod === "INGRESOS" ? "VENTA" : "COMPRA";
+  const docs = [];
+  for (const ref of separarRefs(refs)) {
+    const m = ref.match(/^(.*?)-?\s*#?(\d+)$/);
+    if (!m) continue;
+    const pref = m[1].toUpperCase().replace(/-$/, "").trim(), n = Number(m[2]);
+    if (pref === "MANUAL") {
+      const c = lista("cxc").find(x => num(x.num) === n);
+      if (c) docs.push({ c: "cxc", id: c._id, campo: "saldo_pendiente", saldo: num(c.saldo_pendiente), total: num(c.valor_total) });
+    } else if (pref === "DOC") {
+      const d = lista("docs_pp").find(x => num(x.consecutivo) === n);
+      if (d) docs.push({ c: "docs_pp", id: d._id, campo: "saldo", saldo: num(d.saldo), total: num(d.monto_total) });
+    } else {
+      const f = lista("facturas").find(x => x.tipo === tipoFac && num(x.consecutivo) === n);
+      if (f) docs.push({ c: "facturas", id: f._id, campo: "saldo", saldo: num(f.saldo), total: num(f.total) });
+    }
+  }
+  return docs;
+}
+function ajustarDoc(tx, c, id, campoSaldo, delta) {
+  tx.upd(c, id, { [campoSaldo]: INC(delta) });
+  if (c !== "facturas") {
+    const nuevo = num(obt(c, id)?.[campoSaldo]);
+    tx.upd(c, id, { estado: nuevo <= 0.5 ? "PAGADO" : "PENDIENTE" });
+  }
+}
+
+/* Núcleo único de pagos: registra, abona documentos, ajusta préstamos/anticipos. */
+function registrarPago(tx, p) {
+  const { mod, ter, valor, empresa, grupo, obs = "", refs = "", forma = "CAJA" } = p;
+  const caja = num(p.caja), bancos = num(p.bancos), cruce = num(p.cruce);
+  const numero = p.numero || siguiente("pagos", x => x.tipo === mod);
+  const aplicado = [];
+  let resta = valor;
+  for (const d of resolverDocs(mod, refs)) {
+    if (resta <= 0) break;
+    const abono = Math.min(resta, d.saldo);
+    if (abono > 0) { ajustarDoc(tx, d.c, d.id, d.campo, -abono); aplicado.push({ c: d.c, id: d.id, campo: d.campo, m: abono }); resta -= abono; }
+  }
+  const liquido = caja + bancos;
+  const prestamo = (liquido > 0 && esPrestamo(grupo, obs) && !separarRefs(refs).length) ? (mod === "INGRESOS" ? -liquido : liquido) : 0;
+  if (prestamo || cruce) tx.upd("terceros", idSeguro(ter), { saldo_prestamo: INC(prestamo - cruce) });
+  const id = tx.set("pagos", p.id || null, {
+    tipo: mod, id_factura: refs, fecha: p.fecha || ahora(), tercero_id: ter, valor, empresa, observacion: obs,
+    grupo_contable: grupo, consecutivo: numero, forma_pago: forma, valor_caja: caja, valor_bancos: bancos,
+    valor_cruce: cruce, aplicado, prestamo });
+  return { id, numero };
+}
+/* Deshace exactamente lo que hizo registrarPago (también entiende pagos antiguos importados). */
+function revertirPago(tx, pago) {
+  if (Array.isArray(pago.aplicado)) {
+    for (const a of pago.aplicado) if (obt(a.c, a.id)) ajustarDoc(tx, a.c, a.id, a.campo, a.m);
+  } else {
+    let resta = num(pago.valor);
+    for (const d of resolverDocs(pago.tipo, pago.id_factura)) {
+      if (resta <= 0) break;
+      const dev = Math.min(resta, Math.max(d.total - d.saldo, 0));
+      if (dev > 0) { ajustarDoc(tx, d.c, d.id, d.campo, dev); resta -= dev; }
+    }
+  }
+  let prestamo = pago.prestamo;
+  if (prestamo === undefined) {
+    const liquido = num(pago.valor_caja) + num(pago.valor_bancos);
+    prestamo = (liquido > 0 && esPrestamo(pago.grupo_contable, pago.observacion) && !separarRefs(pago.id_factura).length)
+      ? (pago.tipo === "INGRESOS" ? -liquido : liquido) : 0;
+  }
+  const delta = -num(prestamo) + num(pago.valor_cruce);
+  if (delta) tx.upd("terceros", idSeguro(pago.tercero_id), { saldo_prestamo: INC(delta) });
+  tx.del("pagos", pago._id);
+}
+
+/* ---------- Facturas ---------- */
+function revertirFactura(tx, f) {
+  if (f.tipo === "VENTA") {
+    if (Array.isArray(f.consumo)) revertirConsumo(tx, f.consumo);
+    else for (const it of f.items || []) {          // Facturas antiguas
+      if (it.rem) continue;
+      const cod = it.cod || codPorNombre(it.nom);
+      if (cod) entradaLote(tx, cod, num(it.cant), costoPromedio(cod));
+    }
+  } else {
+    for (const it of f.items || []) {
+      if (it.lote && obt("lotes", it.lote)) tx.upd("lotes", it.lote, { cantidad_actual: INC(-num(it.cant)) });
+      else { const cod = it.cod || codPorNombre(it.nom); if (cod) salidaPEPS(tx, cod, num(it.cant)); }
+    }
+  }
+}
+function guardarFactura({ modo, ter, empresa, ref, metodo, obs, carrito, edit, idRem }) {
+  const tx = new Tx();
+  let numero, fecha, pagado = 0, id = null;
+  if (edit) {
+    const vieja = obt("facturas", edit);
+    revertirFactura(tx, vieja);
+    id = vieja._id; numero = vieja.consecutivo; fecha = vieja.fecha; idRem = vieja.id_remision;
+    if (vieja.metodo_pago === "CREDITO") pagado = Math.max(num(vieja.total) - num(vieja.saldo), 0);
+  } else { numero = siguiente("facturas", f => f.tipo === modo); fecha = ahora(); }
+  const subtotal = carrito.reduce((s, i) => s + i.sub, 0), impuesto = carrito.reduce((s, i) => s + (i.imp || 0), 0);
+  const total = subtotal + impuesto;
+  const items = [], consumo = [];
+  for (const it of carrito) {
+    const item = { cod: it.cod, nom: it.nom, cant: it.cant, pre: it.pre, sub: it.sub, imp: it.imp || 0, rem: !!it.rem };
+    if (modo === "COMPRA") item.lote = entradaLote(tx, it.cod, it.cant, it.pre, fecha);
+    else if (!it.rem) {
+      consumo.push(...salidaPEPS(tx, it.cod, it.cant));
+      const p = producto(it.cod);
+      if (p && !num(p.precio_venta)) tx.upd("productos", p._id, { precio_venta: it.pre });
+    }
+    items.push(item);
+  }
+  id = tx.set("facturas", id, { tipo: modo, fecha, tercero_id: ter, total, metodo_pago: metodo,
+    saldo: metodo === "CREDITO" ? Math.max(total - pagado, 0) : 0, consecutivo: numero, observaciones: obs,
+    impuesto_total: impuesto, numero_interno: ref, empresa, id_remision: idRem || null, items,
+    consumo: modo === "VENTA" ? consumo : null });
+  if (modo === "VENTA" && idRem) tx.upd("remisiones", idRem, { estado: "FACTURADO" });
+  tx.commit();
+  return { id, numero };
+}
+function borrarFactura(f) {
+  const tx = new Tx();
+  revertirFactura(tx, f);
+  if (f.id_remision && obt("remisiones", f.id_remision)) tx.upd("remisiones", f.id_remision, { estado: "PENDIENTE" });
+  tx.del("facturas", f._id);
+  tx.commit();
+}
+
+/* ---------- Remisiones ---------- */
+function anularRemision(r) {
+  const tx = new Tx();
+  if (Array.isArray(r.consumo)) revertirConsumo(tx, r.consumo);
+  else for (const it of (r.items?.length ? r.items : [{ nom: r.producto_nom, cant: r.cantidad }])) {
+    const cod = it.cod || codPorNombre(it.nom);
+    if (cod) entradaLote(tx, cod, num(it.cant), costoPromedio(cod));
+  }
+  for (const p of lista("pagos")) if (p.tipo === "PAGOS" && String(p.id_factura).toUpperCase() === `REM-${r.consecutivo}`) revertirPago(tx, p);
+  tx.del("remisiones", r._id);
+  tx.commit();
+}
+
+/* ---------- Caja ---------- */
+function movimientosCaja() {
+  const m = [];
+  for (const p of DB.pagos.values()) if (num(p.valor_caja) > 0) {
+    const det = `${refPago(p.tipo, p.consecutivo)} · ${nomTercero(p.tercero_id)} · ${p.observacion || p.grupo_contable || ""}`;
+    m.push(p.tipo === "INGRESOS" ? [p.fecha, "Ingreso", det, num(p.valor_caja), 0] : [p.fecha, "Pago / gasto", det, 0, num(p.valor_caja)]);
+  }
+  for (const f of DB.facturas.values()) if (f.metodo_pago === "EFECTIVO") {
+    const det = `${f.tipo === "VENTA" ? "FV" : "FC"}-${f.consecutivo} · ${nomTercero(f.tercero_id)}`;
+    m.push(f.tipo === "VENTA" ? [f.fecha, "Venta de contado", det, num(f.total), 0] : [f.fecha, "Compra de contado", det, 0, num(f.total)]);
+  }
+  return m.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
+}
+const saldoCaja = () => movimientosCaja().reduce((s, m) => s + m[3] - m[4], 0);
+
+/* ---------- Contabilidad: se calcula a partir de los documentos ---------- */
+function asientos() {
+  const A = [];
+  const a = (fecha, emp, ref, cta, nom, deb, cre, det) => A.push({ fecha, emp: emp || "ARMI", ref, cta, nom, deb, cre, det });
+  for (const f of DB.facturas.values()) {
+    const ref = `${f.tipo === "COMPRA" ? "FC" : "FV"}-${f.consecutivo}`, imp = num(f.impuesto_total), tot = num(f.total), sub = tot - imp;
+    const det = `${f.tipo} #${f.consecutivo} Ref:${f.numero_interno || ""} - ${nomTercero(f.tercero_id)}`;
+    if (f.tipo === "COMPRA") {
+      a(f.fecha, f.empresa, ref, "1435", "INVENTARIO MERCANCIAS", sub, 0, det);
+      if (imp) a(f.fecha, f.empresa, ref, "240805", "IVA DESCONTABLE", imp, 0, "IVA compra");
+      f.metodo_pago === "CREDITO" ? a(f.fecha, f.empresa, ref, "2205", "PROVEEDORES NACIONALES", 0, tot, det)
+                                  : a(f.fecha, f.empresa, ref, "1105", "CAJA GENERAL", 0, tot, det);
+    } else {
+      a(f.fecha, f.empresa, ref, "4135", "COMERCIO VENTAS", 0, sub, det);
+      if (imp) a(f.fecha, f.empresa, ref, "240810", "IVA GENERADO", 0, imp, "IVA venta");
+      f.metodo_pago === "CREDITO" ? a(f.fecha, f.empresa, ref, "1305", "CUENTAS POR COBRAR CLIENTES", tot, 0, det)
+                                  : a(f.fecha, f.empresa, ref, "1105", "CAJA GENERAL", tot, 0, det);
+    }
+  }
+  for (const p of DB.pagos.values()) {
+    const mod = p.tipo, entra = mod === "INGRESOS", ref = refPago(mod, p.consecutivo), e = p.empresa;
+    const caja = num(p.valor_caja), bancos = num(p.valor_bancos), cruce = num(p.valor_cruce);
+    const g = String(p.grupo_contable || "").toUpperCase(), o = String(p.observacion || "").toUpperCase();
+    const reales = separarRefs(p.id_factura), det = `${entra ? "Ingreso" : "Pago"}: ${p.observacion || p.grupo_contable || ""}`;
+    if (caja) a(p.fecha, e, ref, "1105", "CAJA GENERAL", entra ? caja : 0, entra ? 0 : caja, det);
+    if (bancos) a(p.fecha, e, ref, "1110", "BANCOS", entra ? bancos : 0, entra ? 0 : bancos, det);
+    if (cruce) entra ? a(p.fecha, e, ref, "2205", "ANTICIPOS RECIBIDOS (CRUCE)", cruce, 0, det)
+                     : a(p.fecha, e, ref, "1330", "ANTICIPOS Y AVANCES (CRUCE)", 0, cruce, det);
+    const monto = caja + bancos + cruce;
+    if (!monto) continue;
+    let cta, nom;
+    if (entra) {
+      if (g.includes("ANTICIPO") || o.includes("ANTICIPO")) [cta, nom] = ["2205", "ANTICIPOS RECIBIDOS"];
+      else if (/PRESTAMO|PRÉSTAMO/.test(g)) [cta, nom] = ["1330", "ANTICIPOS Y AVANCES"];
+      else if (reales.length || g.includes("COBRAR")) [cta, nom] = ["1305", "CUENTAS POR COBRAR"];
+      else [cta, nom] = ["4135", "INGRESOS POR VENTAS"];
+      a(p.fecha, e, ref, cta, nom, 0, monto, det);
+    } else {
+      if (/ANTICIPO|PRESTAMO|PRÉSTAMO/.test(g + " " + o)) [cta, nom] = ["1330", "ANTICIPOS Y AVANCES"];
+      else if (reales.length && reales.every(r => /^DOC/i.test(r))) [cta, nom] = ["2335", "CUENTAS POR PAGAR"];
+      else if (reales.length || g.includes("PAGAR") || g.includes("PROVEEDOR")) [cta, nom] = ["2205", "PROVEEDORES NACIONALES"];
+      else [cta, nom] = ["5195", "GASTOS DIVERSOS"];
+      a(p.fecha, e, ref, cta, nom, monto, 0, det);
+    }
+  }
+  for (const d of DB.docs_pp.values()) {
+    const det = `Doc por pagar #${d.consecutivo}: ${d.concepto || ""}`;
+    a(d.fecha, d.empresa, `DPP-${d.consecutivo}`, "5195", "GASTOS DIVERSOS", num(d.monto_total), 0, det);
+    a(d.fecha, d.empresa, `DPP-${d.consecutivo}`, "2335", "CUENTAS POR PAGAR", 0, num(d.monto_total), det);
+  }
+  return A;
+}
+
+/* =====================================================================
+   MENÚ E INICIO
+   ===================================================================== */
+const MENU = [
+  ["Operación", [["Inicio", () => verInicio()], ["Báscula", () => verBascula()], ["Remisiones", () => verRemisiones()], ["Inventario", () => verInventario()]]],
+  ["Comercial", [["Ventas", () => verFacturas("VENTA")], ["Compras", () => verFacturas("COMPRA")], ["Productos y precios", () => verProductos()]]],
+  ["Dinero", [["Caja", () => verCaja()], ["Ingresos", () => verPagos("INGRESOS")], ["Pagos y gastos", () => verPagos("PAGOS")],
+              ["Arqueo de caja", () => verArqueos()], ["Cartera manual", () => verCxc()], ["Documentos por pagar", () => verDocsPP()]]],
+  ["Administración", [["Terceros", () => verTerceros()], ["Contabilidad", () => verContabilidad()], ["Certificados", () => verCertificados()],
+                      ["Vehículos", () => verVehiculos()], ["Configuración", () => verConfig()]]],
+];
+function pintarMenu() {
+  const m = $("#menu"); m.innerHTML = "";
+  m.append(el("div", { class: "marca", text: nomEmpresa() }));
+  for (const [grupo, items] of MENU) {
+    m.append(el("div", { class: "grupo", text: grupo }));
+    for (const [nombre, fn] of items) m.append(el("button", { type: "button", "data-v": nombre, onclick: () => ir(nombre, fn) }, nombre));
+  }
+}
+function ir(nombre, fn) {
+  vistaActual = { nombre, fn };
+  [...$("#menu").querySelectorAll("button")].forEach(b => b.classList.toggle("activo", b.dataset.v === nombre));
+  hayCambiosRemotos = false; $("#refrescar").hidden = true;
+  fn();
+}
+const recargarVista = () => vistaActual && vistaActual.fn();
+
+function verInicio() {
+  const v = vista("Inicio");
+  const h = hoy();
+  const kgHoy = lista("bascula").filter(b => String(b.fecha).startsWith(h)).reduce((s, b) => s + num(b.peso_neto), 0);
+  const ventasHoy = lista("facturas").filter(f => f.tipo === "VENTA" && String(f.fecha).startsWith(h)).reduce((s, f) => s + num(f.total), 0);
+  const comprasHoy = lista("facturas").filter(f => f.tipo === "COMPRA" && String(f.fecha).startsWith(h)).reduce((s, f) => s + num(f.total), 0);
+  const porCobrar = lista("facturas").filter(f => f.tipo === "VENTA").reduce((s, f) => s + num(f.saldo), 0) + lista("cxc").reduce((s, c) => s + num(c.saldo_pendiente), 0);
+  const porPagar = lista("facturas").filter(f => f.tipo === "COMPRA").reduce((s, f) => s + num(f.saldo), 0) + lista("docs_pp").reduce((s, d) => s + num(d.saldo), 0);
+  const caja = saldoCaja();
+  v.append(el("div", { class: "resumen" },
+    el("div", {}, el("b", { class: "num", text: fmt(caja) }), el("span", { text: "Efectivo en caja" })),
+    el("div", {}, el("b", { class: "num", text: fmtK(kgHoy, 0) + " kg" }), el("span", { text: "Pesado hoy en báscula" })),
+    el("div", {}, el("b", { class: "num", text: fmt(comprasHoy) }), el("span", { text: "Compras de hoy" })),
+    el("div", {}, el("b", { class: "num", text: fmt(ventasHoy) }), el("span", { text: "Ventas de hoy" })),
+    el("div", {}, el("b", { class: "num pos", text: fmt(porCobrar) }), el("span", { text: "Nos deben" })),
+    el("div", {}, el("b", { class: "num neg", text: fmt(porPagar) }), el("span", { text: "Debemos" }))));
+  const acc = [
+    ["Nuevo pesaje", "Registrar entrada o salida en báscula", () => ir("Báscula", () => formBascula())],
+    ["Nueva compra", "Comprar material a un proveedor", () => ir("Compras", () => formFactura("COMPRA"))],
+    ["Nueva venta", "Vender o facturar una remisión", () => ir("Ventas", () => formFactura("VENTA"))],
+    ["Nueva remisión", "Despachar material a un cliente", () => ir("Remisiones", () => formRemision())],
+    ["Registrar pago", "Pagar a proveedores o gastos", () => ir("Pagos y gastos", () => formPago("PAGOS"))],
+    ["Registrar ingreso", "Recibir dinero de clientes", () => ir("Ingresos", () => formPago("INGRESOS"))],
+  ];
+  v.append(el("div", { class: "accesos" }, acc.map(([t, s, fn]) => el("button", { type: "button", onclick: fn }, t, el("small", { text: s })))));
+}
+
+/* =====================================================================
+   FORMATOS DE IMPRESIÓN
+   ===================================================================== */
+const encabezadoTirilla = () => `<div class="c"><b class="grande">${esc(nomEmpresa())}</b><br>${esc(cfg().nit || "")}<br>Tel: ${esc(cfg().telefono || "")}<br>${esc(cfg().ciudad || "")}</div><div class="linea"></div>`;
+function imprimirFactura(f) {
+  const rot = f.tipo === "VENTA" ? "CLIENTE" : "PROVEEDOR", t = tercero(f.tercero_id) || {};
+  const imp = num(f.impuesto_total);
+  imprimir(`${encabezadoTirilla()}
+    <b>FACTURA DE ${f.tipo} N° ${f.consecutivo}</b><br>Fecha: ${esc(f.fecha)}<br>Ref: ${esc(f.numero_interno || "---")} · Empresa: ${esc(f.empresa || "")}
+    <div class="linea"></div><b>${rot}:</b> ${esc(t.nombre || f.tercero_id)}<br>ID: ${esc(f.tercero_id)} · Tel: ${esc(t.telefono || "---")}
+    <table><tr><th>Cant</th><th>Descripción</th><th class="r">P.Unit</th><th class="r">Subtotal</th></tr>
+    ${(f.items || []).map(i => `<tr><td>${fmtK(i.cant)}</td><td>${esc(String(i.nom).slice(0, 20))}</td><td class="r">${fmtK(i.pre, 0)}</td><td class="r">${fmtK(i.sub, 0)}</td></tr>`).join("")}</table>
+    <p class="r">Subtotal: ${fmt(num(f.total) - imp)}<br>IVA: ${fmt(imp)}<br><b class="grande">TOTAL: ${fmt(f.total)}</b></p>
+    Método: ${esc(f.metodo_pago)}${num(f.saldo) > 0 ? `<br><b>SALDO: ${fmt(f.saldo)}</b>` : ""}
+    ${f.observaciones ? `<p>OBS: ${esc(f.observaciones)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma / recibido</div></div>`, "tirilla");
+}
+function imprimirPago(p) {
+  const t = tercero(p.tercero_id) || {};
+  const des = p.forma_pago === "MULTIPLE" ? [["Efectivo", p.valor_caja], ["Bancos", p.valor_bancos], ["Cruce", p.valor_cruce]].filter(x => num(x[1])).map(x => `- ${x[0]}: ${fmt(x[1])}`).join("<br>") : "";
+  imprimir(`${encabezadoTirilla()}<div class="c"><b>${p.tipo === "INGRESOS" ? "RECIBO DE INGRESO" : "COMPROBANTE DE EGRESO"}</b><br><b class="grande">N° ${p.consecutivo}</b></div>
+    Fecha: ${esc(p.fecha)}<br><b>TERCERO:</b> ${esc(t.nombre || p.tercero_id)}<br>ID: ${esc(p.tercero_id)}<br>Empresa: ${esc(p.empresa)}<br>Grupo: ${esc(p.grupo_contable)}<br>Ref: ${esc(p.id_factura || "---")}
+    <div class="linea"></div><b class="grande">VALOR: ${fmt(p.valor)}</b><br>Forma de pago: ${esc(p.forma_pago)}<br>${des}
+    ${p.observacion ? `<p>DETALLE: ${esc(p.observacion)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma responsable</div></div>`, "tirilla");
+}
+function imprimirTiquete(b) {
+  imprimir(`<div class="c"><b class="grande">TIQUETE DE BÁSCULA</b><br>${esc(nomEmpresa())}<br><b class="grande">N° ${b.consecutivo}</b></div>
+    Fecha: ${esc(b.fecha)}<br><div class="c grande">PLACA: ${esc(b.placa)}</div>
+    Conductor: <b>${esc(nomTercero(b.tercero_id))}</b> (${esc(b.tercero_id || "")})<br>Proveedor: <b>${esc(nomTercero(b.proveedor_id))}</b> (${esc(b.proveedor_id || "")})<br>
+    Producto: ${esc(producto(b.producto_cod)?.nombre || b.producto_cod)}<div class="linea"></div>
+    <table><tr><td>Peso lleno</td><td class="r">${fmtK(b.peso_lleno, 0)} kg</td></tr><tr><td>Peso vacío</td><td class="r">${fmtK(b.peso_vacio, 0)} kg</td></tr>
+    <tr><td><b class="grande">NETO</b></td><td class="r"><b class="grande">${fmtK(b.peso_neto, 0)} kg</b></td></tr></table>
+    ${b.observaciones ? `Obs: ${esc(b.observaciones)}` : ""}<div class="firmas"><div style="width:45%">Conductor</div><div style="width:45%">Operador</div></div>`, "tirilla");
+}
+
+/* =====================================================================
+   BÁSCULA
+   ===================================================================== */
+function verBascula() {
+  const v = vista("Báscula", [
+    { t: "Nuevo pesaje", tipo: "pri", on: () => formBascula() },
+    { t: "Continuar / editar", on: async () => { const s = pedirSel(t); if (s && (s.estado === "PENDIENTE" || await pedirClave())) formBascula(s); } },
+    { t: "Imprimir tiquete", on: () => { const s = pedirSel(t); s && imprimirTiquete(s); } },
+    { t: "Borrar", tipo: "peligro", on: async () => {
+      const s = pedirSel(t); if (!s) return;
+      const rem = lista("remisiones").find(r => r.id_bascula === s._id);
+      if (rem) return aviso(`Este pesaje está usado en la remisión #${rem.consecutivo}. Anúlela primero.`, "error");
+      if (await pedirClave() && await confirmar(`¿Borrar el pesaje #${s.consecutivo}?`)) { const tx = new Tx(); tx.del("bascula", s._id); tx.commit(); verBascula(); }
+    } },
+    { t: "Exportar", on: () => exportarCSV("bascula.csv", ["N°", "Fecha", "Placa", "Conductor", "Proveedor", "Producto", "Lleno", "Vacío", "Neto", "Estado"],
+      t.visibles().map(b => [b.consecutivo, b.fecha, b.placa, nomTercero(b.tercero_id), nomTercero(b.proveedor_id), producto(b.producto_cod)?.nombre || b.producto_cod, b.peso_lleno, b.peso_vacio, b.peso_neto, b.estado])) },
+  ]);
+  const filas = lista("bascula").sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
+  const t = tabla({ filas, ph: "Buscar placa, conductor, proveedor, producto…", onDbl: r => r.estado === "PENDIENTE" ? formBascula(r) : imprimirTiquete(r), cols: [
+    { t: "N°", f: r => "#" + r.consecutivo, a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Placa", k: "placa", a: "c" },
+    { t: "Estado", k: "estado", a: "c", cls: r => r.estado === "PENDIENTE" ? "alerta" : "" },
+    { t: "Conductor", f: r => nomTercero(r.tercero_id) }, { t: "Proveedor", f: r => nomTercero(r.proveedor_id) },
+    { t: "Producto", f: r => producto(r.producto_cod)?.nombre || r.producto_cod }, { t: "Peso neto", a: "r", f: r => fmtK(r.peso_neto, 0) + " kg" }] });
+  v.append(el("p", { class: "nota", text: "Doble clic: continúa un pesaje pendiente o imprime el tiquete de uno finalizado." }), t.el);
+}
+function formBascula(b = null) {
+  const v = vista(b ? `Pesaje #${b.consecutivo}` : "Nuevo pesaje", [{ t: "Volver", on: verBascula }]);
+  const fecha = entrada({ value: b?.fecha || ahora() });
+  const placa = entrada({ value: b?.placa || "", placeholder: "AAA123", style: "width:130px;text-transform:uppercase" });
+  const lblProd = el("span", { class: "dato", text: producto(b?.producto_cod)?.nombre || "" });
+  const prod = buscador({ fuente: fuenteProductos, ph: "Producto (código o nombre)", valor: b?.producto_cod, onSel: (v, t) => lblProd.textContent = producto(v)?.nombre || "" });
+  const lblCond = el("span", { class: "dato", text: b ? nomTercero(b.tercero_id) : "" });
+  const cond = buscador({ fuente: fuenteTerceros, ph: "Conductor (ID o nombre)", valor: b?.tercero_id, onSel: v => lblCond.textContent = nomTercero(v), alNoEncontrar: t => formTercero(null, t, id => { cond.poner(id); lblCond.textContent = nomTercero(id); }) });
+  const lblProv = el("span", { class: "dato", text: b ? nomTercero(b.proveedor_id) : "" });
+  const prov = buscador({ fuente: fuenteTerceros, ph: "Proveedor (ID o nombre)", valor: b?.proveedor_id, onSel: v => lblProv.textContent = nomTercero(v), alNoEncontrar: t => formTercero(null, t, id => { prov.poner(id); lblProv.textContent = nomTercero(id); }) });
+  const lleno = entrada({ type: "number", step: "any", value: num(b?.peso_lleno) || "", style: "width:150px;font-size:20px" });
+  const vacio = entrada({ type: "number", step: "any", value: num(b?.peso_vacio) || "", style: "width:150px;font-size:20px" });
+  const neto = el("span", { class: "total-grande num" });
+  const calc = () => { const n = num(lleno.value) - num(vacio.value); neto.textContent = fmtK(Math.max(n, 0), 0) + " kg"; };
+  lleno.oninput = vacio.oninput = calc; calc();
+  const obs = entrada({ value: b?.observaciones || "", placeholder: "Observaciones (opcional)", style: "width:100%" });
+  placa.addEventListener("change", () => {
+    const ve = obt("vehiculos", idSeguro(placa.value.toUpperCase()));
+    if (ve && !cond.get()) { cond.poner(ve.tercero_id); lblCond.textContent = nomTercero(ve.tercero_id); }
+  });
+  async function guardar() {
+    const L = num(lleno.value), V = num(vacio.value);
+    if (!placa.value.trim() || !cond.get() || !prod.get()) return aviso("Placa, conductor y producto son obligatorios.", "alerta");
+    if (!producto(prod.get())) return aviso("Seleccione un producto válido de la lista.", "alerta");
+    if (!tercero(cond.get())) return aviso("El conductor no existe. Selecciónelo de la lista.", "alerta");
+    if (prov.get() && !tercero(prov.get())) return aviso("El proveedor no existe. Selecciónelo de la lista.", "alerta");
+    if (!L && !V) return aviso("Ingrese al menos un peso.", "alerta");
+    if (L && V && V > L) return aviso("El peso vacío no puede ser mayor que el lleno.", "alerta");
+    const estado = L > 0 && V > 0 ? "FINALIZADO" : "PENDIENTE";
+    const tx = new Tx();
+    const datos = { fecha: fecha.value.trim() || ahora(), placa: placa.value.trim().toUpperCase(), tercero_id: cond.get(), proveedor_id: prov.get(),
+      producto_cod: prod.get(), peso_lleno: L, peso_vacio: V, peso_neto: L - V, observaciones: obs.value.trim(), estado,
+      consecutivo: b?.consecutivo || siguiente("bascula") };
+    const id = tx.set("bascula", b?._id, datos); tx.commit();
+    aviso(`Pesaje #${datos.consecutivo} guardado (${estado}).`);
+    verBascula();
+    if (estado === "FINALIZADO") imprimirTiquete(obt("bascula", id));
+  }
+  v.append(el("div", { class: "caja" },
+    el("div", { class: "fila" }, campo("Fecha", fecha), campo("Placa", placa), boton({ t: "Buscar vehículo", on: () => elegirVehiculo(ve => {
+      placa.value = ve.placa; if (ve.tercero_id) { cond.poner(ve.tercero_id); lblCond.textContent = nomTercero(ve.tercero_id); } }) })),
+    el("div", { class: "fila" }, campo("Producto", prod), lblProd),
+    el("div", { class: "fila" }, campo("Conductor", cond), lblCond),
+    el("div", { class: "fila" }, campo("Proveedor", prov), lblProv)),
+    el("div", { class: "caja" }, el("h3", { text: "Pesos (kg)" }),
+      el("div", { class: "fila" }, campo("Peso lleno", lleno), campo("Peso vacío", vacio), campo("Neto", neto))),
+    el("div", { class: "fila" }, obs),
+    boton({ t: b ? "Guardar pesaje" : "Guardar pesaje", tipo: "pri grande", on: guardar }));
+}
+
+/* =====================================================================
+   VEHÍCULOS
+   ===================================================================== */
+function verVehiculos() {
+  const v = vista("Vehículos y conductores", [
+    { t: "Nuevo vehículo", tipo: "pri", on: () => formVehiculo(null, verVehiculos) },
+    { t: "Editar", on: () => { const s = pedirSel(t); s && formVehiculo(s, verVehiculos); } },
+  ]);
+  const t = tabla({ filas: lista("vehiculos").sort((a, b) => String(a.placa).localeCompare(b.placa)), ph: "Placa, conductor o marca…",
+    onDbl: r => formVehiculo(r, verVehiculos), cols: [
+      { t: "Placa", k: "placa", a: "c" }, { t: "Marca", k: "marca" }, { t: "ID dueño", k: "tercero_id" },
+      { t: "Conductor", f: r => nomTercero(r.tercero_id) }, { t: "Teléfono", f: r => tercero(r.tercero_id)?.telefono || "" }] });
+  v.append(t.el);
+}
+function formVehiculo(ve, alGuardar) {
+  const placa = entrada({ value: ve?.placa || "", readonly: !!ve, style: "text-transform:uppercase" });
+  const marca = entrada({ value: ve?.marca || "" });
+  const due = buscador({ fuente: fuenteTerceros, ph: "Dueño / conductor", valor: ve?.tercero_id, ancho: 320 });
+  modal(ve ? `Vehículo ${ve.placa}` : "Nuevo vehículo", el("div", {}, campo("Placa", placa), campo("Marca", marca), campo("Dueño / conductor", due)), [
+    { t: "Cancelar", on: c => c() },
+    { t: "Guardar", tipo: "pri", on: c => {
+      const p = placa.value.trim().toUpperCase();
+      if (!p || !due.get()) return aviso("Placa y dueño son obligatorios.", "alerta");
+      if (!tercero(due.get())) return aviso("Seleccione un tercero válido.", "alerta");
+      if (!ve && obt("vehiculos", idSeguro(p))) return aviso("Esa placa ya existe.", "error");
+      const tx = new Tx(); tx.set("vehiculos", idSeguro(p), { placa: p, marca: marca.value.trim().toUpperCase(), tercero_id: due.get() }); tx.commit();
+      c(); alGuardar && alGuardar(obt("vehiculos", idSeguro(p)));
+    } }]);
+}
+function elegirVehiculo(alElegir) {
+  let m;
+  const t = tabla({ filas: lista("vehiculos"), ph: "Placa o conductor…", alto: "50vh", onDbl: r => { m.cerrar(); alElegir(r); }, cols: [
+    { t: "Placa", k: "placa" }, { t: "Marca", k: "marca" }, { t: "Conductor", f: r => nomTercero(r.tercero_id) }] });
+  m = modal("Elegir vehículo", t.el, [
+    { t: "Nuevo vehículo", on: c => { c(); formVehiculo(null, alElegir); } },
+    { t: "Elegir", tipo: "pri", on: c => { const s = pedirSel(t); if (s) { c(); alElegir(s); } } }]);
+}
+
+/* =====================================================================
+   REMISIONES
+   ===================================================================== */
+const materialesRem = r => (r.items?.length ? r.items.map(i => i.nom).join(", ") : r.producto_nom) || "";
+function verRemisiones() {
+  const v = vista("Remisiones", [
+    { t: "Nueva remisión", tipo: "pri", on: () => formRemision() },
+    { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirRemision(s); } },
+    { t: "Anular", tipo: "peligro", on: async () => {
+      const s = pedirSel(t); if (!s) return;
+      if (s.estado === "FACTURADO") return aviso("No se puede anular una remisión facturada. Borre primero la factura.", "error");
+      if (await pedirClave() && await confirmar("El material vuelve al inventario y se reversa el anticipo (si lo hubo).\n¿Anular la remisión?")) {
+        anularRemision(s); aviso(`Remisión #${s.consecutivo} anulada.`); verRemisiones();
+      } } },
+    { t: "Exportar", on: () => exportarCSV("remisiones.csv", ["N°", "Fecha", "Empresa", "Cliente", "Conductor", "Materiales", "Kg", "Estado"],
+      t.visibles().map(r => [r.consecutivo, r.fecha, r.empresa, nomTercero(r.cliente_id), nomTercero(r.conductor_id), materialesRem(r), r.cantidad, r.estado])) },
+  ]);
+  const t = tabla({ filas: lista("remisiones").sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirRemision,
+    ph: "Cliente, conductor, material, placa…", extra: r => r.placa, cols: [
+      { t: "N°", f: r => "#" + r.consecutivo, a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" },
+      { t: "Cliente", f: r => nomTercero(r.cliente_id) }, { t: "Conductor", f: r => nomTercero(r.conductor_id) },
+      { t: "Materiales", f: materialesRem }, { t: "Kg", a: "r", f: r => fmtK(r.cantidad, 0) },
+      { t: "Estado", k: "estado", a: "c", cls: r => r.estado === "PENDIENTE" ? "alerta" : "" }] });
+  v.append(t.el);
+}
+function formRemision() {
+  const v = vista("Nueva remisión", [{ t: "Volver", on: verRemisiones }]);
+  let items = [], idBascula = null, pesoObjetivo = 0;
+  const empresa = selEmpresas();
+  const origen = el("span", { class: "dato", text: "Carga manual (sin báscula)" });
+  const lblCli = el("span", { class: "dato" });
+  const cli = buscador({ fuente: fuenteTerceros, ph: "Cliente (ID o nombre)", onSel: v => lblCli.textContent = nomTercero(v), alNoEncontrar: t => formTercero(null, t, id => { cli.poner(id); lblCli.textContent = nomTercero(id); }) });
+  const placa = entrada({ placeholder: "Placa", style: "width:120px;text-transform:uppercase" });
+  const lblCond = el("span", { class: "dato" });
+  const ponerCond = id => { cond.poner(id); const s = num(tercero(id)?.saldo_prestamo); lblCond.textContent = `${nomTercero(id)} · Anticipos: ${fmt(s)}`; };
+  const cond = buscador({ fuente: fuenteTerceros, ph: "Conductor (ID o nombre)", onSel: v => ponerCond(v) });
+  const mat = buscador({ fuente: fuenteProductos, ph: "Material (código o nombre)", onSel: () => cant.focus() });
+  const cant = entrada({ type: "number", step: "any", placeholder: "Kg", style: "width:110px" });
+  const control = el("span", { class: "dato" });
+  const anticipo = entrada({ type: "number", step: "any", value: 0, style: "width:160px" });
+  const obs = entrada({ placeholder: "Observaciones", style: "width:100%" });
+  const tItems = tabla({ filas: items, buscar: false, cols: [{ t: "Código", k: "cod" }, { t: "Material", k: "nom" }, { t: "Kg", a: "r", f: r => fmtK(r.cant) }] });
+  const pintarControl = () => {
+    const tot = items.reduce((s, i) => s + i.cant, 0);
+    control.textContent = idBascula ? `Control: ${fmtK(tot)} de ${fmtK(pesoObjetivo)} kg` : `Total: ${fmtK(tot)} kg`;
+    tItems.setFilas(items);
+  };
+  function agregar() {
+    const p = producto(mat.get()), c = num(cant.value);
+    if (!p) return aviso("Seleccione un material válido.", "alerta");
+    if (c <= 0) return aviso("Cantidad inválida.", "alerta");
+    const tot = items.reduce((s, i) => s + i.cant, 0);
+    if (idBascula && tot + c > pesoObjetivo + 2) return aviso("La suma de materiales supera el peso de la báscula.", "error");
+    items.push({ cod: p.codigo, nom: p.nombre, cant: c });
+    mat.poner(""); cant.value = ""; mat.foco(); pintarControl();
+  }
+  cant.addEventListener("keydown", e => { if (e.key === "Enter") agregar(); });
+  function elegirPesaje() {
+    const usados = new Set(lista("remisiones").map(r => r.id_bascula).filter(Boolean));
+    const filas = lista("bascula").filter(b => b.estado === "FINALIZADO" && !usados.has(b._id)).sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
+    let m;
+    const elegir = b => {
+      m.cerrar(); idBascula = b._id; pesoObjetivo = num(b.peso_neto);
+      origen.textContent = `Tiquete #${b.consecutivo} · ${b.placa} · ${fmtK(pesoObjetivo, 0)} kg`;
+      placa.value = b.placa || ""; if (b.tercero_id) ponerCond(b.tercero_id); pintarControl();
+    };
+    const t = tabla({ filas, alto: "50vh", onDbl: elegir, cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Placa", k: "placa" },
+      { t: "Producto", f: r => producto(r.producto_cod)?.nombre || "" }, { t: "Neto", a: "r", f: r => fmtK(r.peso_neto, 0) + " kg" }, { t: "Conductor", f: r => nomTercero(r.tercero_id) }] });
+    m = modal("Elegir pesaje de báscula", t.el, [{ t: "Elegir", tipo: "pri", on: () => { const s = pedirSel(t); s && elegir(s); } }], true);
+  }
+  function guardar() {
+    const cliente = cli.get(), conductor = cond.get(), pl = placa.value.trim().toUpperCase(), ant = num(anticipo.value);
+    if (!tercero(cliente) || !pl) return aviso("Cliente y placa son obligatorios.", "alerta");
+    if (!items.length) return aviso("Agregue al menos un material.", "alerta");
+    if (conductor && !tercero(conductor)) return aviso("El conductor no existe.", "alerta");
+    if (ant > 0 && !conductor) return aviso("Para registrar un anticipo debe asignar un conductor.", "alerta");
+    const tot = items.reduce((s, i) => s + i.cant, 0);
+    const seguir = () => {
+      const tx = new Tx();
+      const cons = siguiente("remisiones"), fecha = ahora();
+      const consumo = items.flatMap(i => salidaPEPS(tx, i.cod, i.cant));
+      const id = tx.set("remisiones", null, { consecutivo: cons, fecha, id_bascula: idBascula, cliente_id: cliente, conductor_id: conductor,
+        producto_nom: items.map(i => i.nom).join(", "), cantidad: tot, observaciones: obs.value.trim(), estado: "PENDIENTE",
+        placa: pl, anticipo: ant, empresa: empresa.value, items, consumo });
+      let pago = null;
+      if (ant > 0) pago = registrarPago(tx, { mod: "PAGOS", ter: conductor, valor: ant, empresa: empresa.value, grupo: "ANTICIPO",
+        obs: `Anticipo remisión #${cons}`, refs: `REM-${cons}`, forma: "CAJA", caja: ant, fecha });
+      tx.commit();
+      aviso(`Remisión #${cons} guardada.`);
+      verRemisiones();
+      imprimirRemision(obt("remisiones", id));
+      if (pago) setTimeout(() => imprimirPago(obt("pagos", pago.id)), 1500);
+    };
+    if (idBascula && Math.abs(tot - pesoObjetivo) > 10)
+      confirmar(`Materiales: ${fmtK(tot)} kg\nBáscula: ${fmtK(pesoObjetivo)} kg\n¿Guardar de todos modos?`).then(ok => ok && seguir());
+    else seguir();
+  }
+  v.append(
+    el("div", { class: "caja" }, el("div", { class: "fila" }, campo("Empresa", empresa), campo("Origen del peso", origen),
+      boton({ t: "Buscar pesaje", on: elegirPesaje }), boton({ t: "Modo manual", on: () => { idBascula = null; pesoObjetivo = 0; origen.textContent = "Carga manual (sin báscula)"; pintarControl(); } })),
+      el("div", { class: "fila" }, campo("Cliente", cli), lblCli),
+      el("div", { class: "fila" }, campo("Placa", placa), boton({ t: "Buscar vehículo", on: () => elegirVehiculo(ve => { placa.value = ve.placa; ve.tercero_id && ponerCond(ve.tercero_id); }) }),
+        campo("Conductor", cond), lblCond)),
+    el("div", { class: "caja" }, el("h3", { text: "Materiales" }),
+      el("div", { class: "fila" }, campo("Material", mat), campo("Kg", cant), boton({ t: "Añadir", tipo: "ok", on: agregar }),
+        boton({ t: "Quitar seleccionado", tipo: "peligro", on: () => { const s = pedirSel(tItems, "un material"); if (s) { items = items.filter(i => i !== s); pintarControl(); } } }), control),
+      tItems.el),
+    el("div", { class: "fila" }, campo("Anticipo al conductor ($)", anticipo), campo("Observaciones", obs, "ancho")),
+    boton({ t: "Guardar remisión", tipo: "pri grande", on: guardar }));
+  pintarControl();
+}
+function imprimirRemision(r) {
+  const c = tercero(r.cliente_id) || {}, b = obt("bascula", r.id_bascula);
+  const items = r.items?.length ? r.items : [{ nom: r.producto_nom, cant: r.cantidad }];
+  imprimir(`<h2 class="c">${esc(r.empresa || nomEmpresa())} · REMISIÓN</h2><p class="c">NIT: ${esc(cfg().nit || "")} · Tel: ${esc(cfg().telefono || "")}</p>
+    <div class="caja"><b>REMISIÓN N° ${r.consecutivo}</b> &nbsp; Fecha: ${esc(r.fecha)} &nbsp; Báscula: ${b ? "#" + b.consecutivo : "MANUAL"}</div>
+    <table><tr><td style="width:50%;vertical-align:top"><b>Cliente</b><br>${esc(c.nombre || r.cliente_id)}<br>ID: ${esc(r.cliente_id)}<br>Dir: ${esc(c.direccion || "---")}</td>
+    <td style="vertical-align:top"><b>Conductor / vehículo</b><br>${esc(nomTercero(r.conductor_id))}<br>Placa: ${esc(r.placa || b?.placa || "")}
+    ${num(r.anticipo) > 0 ? `<br><b>Anticipo: ${fmt(r.anticipo)}</b>` : ""}</td></tr></table><br>
+    <table><tr><th>Material</th><th class="r">Cantidad (kg)</th></tr>${items.map(i => `<tr><td>${esc(i.nom)}</td><td class="r">${fmtK(i.cant)}</td></tr>`).join("")}</table>
+    <p class="r grande">Total remisionado: ${fmtK(r.cantidad)} kg</p>
+    ${b ? `<p>Bruto: ${fmtK(b.peso_lleno, 0)} kg · Tara: ${fmtK(b.peso_vacio, 0)} kg · Neto báscula: ${fmtK(b.peso_neto, 0)} kg</p>` : ""}
+    ${r.observaciones ? `<p><b>Observaciones:</b> ${esc(r.observaciones)}</p>` : ""}
+    <div class="firmas"><div>Entregado por</div><div>Conductor</div><div>Recibido cliente</div></div>`);
+}
+
+/* =====================================================================
+   FACTURACIÓN (COMPRAS Y VENTAS)
+   ===================================================================== */
+function verFacturas(modo, soloCredito = false) {
+  const v = vista(modo === "VENTA" ? "Ventas" : "Compras", [
+    { t: modo === "VENTA" ? "Nueva venta" : "Nueva compra", tipo: "pri", on: () => formFactura(modo) },
+    { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirFactura(s); } },
+    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) formFactura(modo, s); } },
+    { t: "Borrar", tipo: "peligro", on: async () => {
+      const s = pedirSel(t); if (!s || !await pedirClave()) return;
+      const abonado = s.metodo_pago === "CREDITO" ? num(s.total) - num(s.saldo) : 0;
+      if (await confirmar(`¿Borrar la ${modo.toLowerCase()} #${s.consecutivo}?\nSe devuelve el inventario.` +
+        (abonado > 0 ? `\n\nTiene abonos por ${fmt(abonado)}. Esos recibos no se borran; revíselos en Ingresos/Pagos.` : ""))) {
+        borrarFactura(s); aviso("Factura borrada."); verFacturas(modo, soloCredito);
+      } } },
+    { t: soloCredito ? "Ver todas" : "Solo créditos pendientes", on: () => verFacturas(modo, !soloCredito) },
+    { t: "Exportar", on: () => exportarFacturas(modo, t.visibles()) },
+  ]);
+  const filas = lista("facturas").filter(f => f.tipo === modo && (!soloCredito || num(f.saldo) > 0))
+    .sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
+  const t = tabla({ filas, onDbl: imprimirFactura, ph: "N° factura, tercero, ID, observación…", extra: f => (f.items || []).map(i => i.nom).join(" "), cols: [
+    { t: "N° int", f: r => "#" + r.consecutivo, a: "c" }, { t: "N° factura", k: "numero_interno" }, { t: "Fecha", k: "fecha" },
+    { t: "Empresa", k: "empresa" }, { t: "ID", k: "tercero_id" }, { t: "Tercero", f: r => nomTercero(r.tercero_id) },
+    { t: "Total", a: "r", f: r => fmt(r.total) }, { t: "Saldo", a: "r", f: r => fmt(r.saldo), cls: r => num(r.saldo) > 0 ? "alerta" : "" },
+    { t: "Pago", k: "metodo_pago", a: "c" }, { t: "Observaciones", k: "observaciones" }] });
+  v.append(t.el);
+}
+function exportarFacturas(modo, filas) {
+  modal("Exportar " + modo.toLowerCase(), el("p", { text: "Se exportan las facturas que se ven en la lista (use el buscador para filtrar)." }), [
+    { t: "Lista de facturas", on: c => { c(); exportarCSV(`${modo}_facturas.csv`, ["N°", "N° factura", "Fecha", "Empresa", "ID", "Tercero", "Total", "Saldo", "Método", "Obs"],
+      filas.map(f => [f.consecutivo, f.numero_interno, f.fecha, f.empresa, f.tercero_id, nomTercero(f.tercero_id), f.total, f.saldo, f.metodo_pago, f.observaciones])); } },
+    { t: "Detallado por producto", on: c => { c(); exportarCSV(`${modo}_detalle.csv`, ["N°", "Fecha", "Tercero", "Producto", "Cantidad", "Precio", "Subtotal"],
+      filas.flatMap(f => (f.items || []).map(i => [f.consecutivo, f.fecha, nomTercero(f.tercero_id), i.nom, i.cant, i.pre, i.sub]))); } },
+    { t: "Resumen por material", tipo: "pri", on: c => { c(); const m = new Map();
+      filas.forEach(f => (f.items || []).forEach(i => { const x = m.get(i.nom) || [0, 0]; x[0] += num(i.cant); x[1] += num(i.sub); m.set(i.nom, x); }));
+      exportarCSV(`${modo}_resumen.csv`, ["Material", "Cantidad total", "Total dinero"], [...m].map(([k, x]) => [k, x[0], x[1]])); } }]);
+}
+function formFactura(modo, edit = null) {
+  const v = vista(edit ? `Editando ${modo.toLowerCase()} #${edit.consecutivo}` : (modo === "VENTA" ? "Nueva venta" : "Nueva compra"),
+    [{ t: "Volver", on: () => verFacturas(modo) }]);
+  let carrito = edit ? (edit.items || []).map(i => ({ ...i, cod: i.cod || codPorNombre(i.nom) || "???", imp_p: num(producto(i.cod || codPorNombre(i.nom))?.impuesto_p) })) : [];
+  let idRem = edit ? edit.id_remision : null;
+  const ref = entrada({ value: edit?.numero_interno || "", placeholder: "Obligatorio", style: "width:170px" });
+  const empresa = selEmpresas(edit?.empresa);
+  const metodo = selector(["EFECTIVO", "CREDITO"], edit?.metodo_pago || "EFECTIVO");
+  const lblTer = el("span", { class: "dato", text: edit ? nomTercero(edit.tercero_id) : "" });
+  const ter = buscador({ fuente: fuenteTerceros, ph: modo === "VENTA" ? "Cliente (ID o nombre)" : "Proveedor (ID o nombre)", valor: edit?.tercero_id, ancho: 300,
+    onSel: v => lblTer.textContent = nomTercero(v) + (tercero(v)?.es_mayorista == 1 ? " · Mayorista" : ""),
+    alNoEncontrar: t => formTercero(null, t, id => { ter.poner(id); lblTer.textContent = nomTercero(id); }) });
+  const info = el("span", { class: "nota" });
+  const cant = entrada({ type: "number", step: "any", placeholder: "Cantidad", style: "width:120px" });
+  const precio = entrada({ type: "number", step: "any", placeholder: modo === "COMPRA" ? "Costo" : "Precio", style: "width:140px" });
+  const prod = buscador({ fuente: fuenteProductos, ph: "Producto (código o nombre)", ancho: 300, onSel: v => {
+    const p = producto(v); if (!p) return;
+    let pre = num(p.precio_venta), may = false;
+    if (modo === "COMPRA") { may = tercero(ter.get())?.es_mayorista == 1; pre = may ? num(p.precio_venta) : (num(p.precio_minorista) || num(p.precio_venta)); }
+    precio.value = pre || "";
+    const s = stock(p.codigo);
+    info.textContent = `${p.nombre} · Stock: ${fmtK(s)}${may ? " · precio mayorista" : ""}${num(p.impuesto_p) ? ` · IVA ${p.impuesto_p}%` : " · exento"}`;
+    info.className = s > 0 ? "nota pos" : "nota neg";
+    cant.focus();
+  }, alNoEncontrar: t => formProducto(null, t, p => prod.poner(p.codigo)) });
+  const obs = entrada({ value: edit?.observaciones || "", placeholder: "Observaciones (opcional)", style: "width:100%" });
+  const total = el("div", { class: "total-grande num" });
+  const tCar = tabla({ filas: carrito, buscar: false, cols: [{ t: "Detalle", f: r => r.nom + (r.rem ? " (remisión)" : "") }, { t: "Cant", a: "r", f: r => fmtK(r.cant) },
+    { t: modo === "COMPRA" ? "Costo u." : "Precio u.", a: "r", f: r => fmt(r.pre) }, { t: "IVA", a: "r", f: r => fmt(r.imp) }, { t: "Subtotal", a: "r", f: r => fmt(r.sub) }] });
+  const pintar = () => {
+    const s = carrito.reduce((a, i) => a + i.sub, 0), iva = carrito.reduce((a, i) => a + (i.imp || 0), 0);
+    total.textContent = `Total ${fmt(s + iva)}`; total.title = `Subtotal ${fmt(s)} · IVA ${fmt(iva)}`; tCar.setFilas(carrito);
+  };
+  function anadir() {
+    const p = producto(prod.get()), c = num(cant.value), pr = num(precio.value);
+    if (!p) return aviso("Seleccione un producto válido de la lista.", "alerta");
+    if (c <= 0 || pr < 0 || precio.value === "") return aviso("Cantidad y precio deben ser números válidos.", "alerta");
+    const sub = c * pr, ivaP = num(p.impuesto_p);
+    carrito.push({ cod: p.codigo, nom: p.nombre, cant: c, pre: pr, sub, imp_p: ivaP, imp: sub * ivaP / 100, rem: false });
+    prod.poner(""); cant.value = ""; precio.value = ""; info.textContent = ""; prod.foco(); pintar();
+  }
+  cant.addEventListener("keydown", e => { if (e.key === "Enter") precio.focus(); });
+  precio.addEventListener("keydown", e => { if (e.key === "Enter") anadir(); });
+  async function editarItem() {
+    const s = pedirSel(tCar, "un producto"); if (!s) return;
+    if (s.rem) {   // Lo que vino de remisión solo cambia de precio
+      const n = await pedirTexto("Precio", `Nuevo precio para ${s.nom}`, s.pre, "number");
+      if (n === null || n === "") return;
+      s.pre = num(n); s.sub = s.cant * s.pre; s.imp = s.sub * num(s.imp_p) / 100; pintar(); return;
+    }
+    carrito = carrito.filter(i => i !== s);
+    prod.poner(s.cod); cant.value = s.cant; precio.value = s.pre; pintar(); cant.focus();
+    aviso("Producto cargado arriba. Modifíquelo y pulse Añadir.");
+  }
+  function cargarRemision() {
+    const filas = lista("remisiones").filter(r => r.estado === "PENDIENTE").sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
+    let m;
+    const elegir = r => {
+      m.cerrar();
+      const its = r.items?.length ? r.items : [{ nom: r.producto_nom, cant: r.cantidad }];
+      carrito = its.map(i => {
+        const cod = i.cod || codPorNombre(i.nom), p = producto(cod) || {}, pre = num(p.precio_venta), sub = num(i.cant) * pre;
+        return { cod: cod || "M-00", nom: i.nom, cant: num(i.cant), pre, sub, imp_p: num(p.impuesto_p), imp: sub * num(p.impuesto_p) / 100, rem: true };
+      });
+      idRem = r._id; ter.poner(r.cliente_id); lblTer.textContent = nomTercero(r.cliente_id);
+      if (r.empresa) empresa.value = r.empresa;
+      obs.value = `Remisión #${r.consecutivo}`; pintar();
+      aviso("Remisión cargada. Revise los precios (Editar ítem) antes de finalizar.", "alerta");
+    };
+    const t = tabla({ filas, alto: "50vh", onDbl: elegir, cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" },
+      { t: "Cliente", f: r => nomTercero(r.cliente_id) }, { t: "Materiales", f: materialesRem }, { t: "Kg", a: "r", f: r => fmtK(r.cantidad, 0) }] });
+    m = modal("Cargar remisión pendiente", t.el, [{ t: "Cargar", tipo: "pri", on: () => { const s = pedirSel(t); s && elegir(s); } }], true);
+  }
+  function finalizar() {
+    const tid = ter.get();
+    if (!tercero(tid)) return aviso("Seleccione un tercero válido de la lista.", "alerta");
+    if (!carrito.length) return aviso("El carrito está vacío.", "alerta");
+    if (!ref.value.trim()) { ref.focus(); return aviso("Ingrese el N° de factura o referencia.", "alerta"); }
+    const r = guardarFactura({ modo, ter: tid, empresa: empresa.value, ref: ref.value.trim().toUpperCase(), metodo: metodo.value,
+      obs: obs.value.trim(), carrito, edit: edit?._id, idRem });
+    aviso(`${modo === "VENTA" ? "Venta" : "Compra"} #${r.numero} guardada.`);
+    verFacturas(modo);
+    imprimirFactura(obt("facturas", r.id));
+  }
+  if (edit && edit.metodo_pago === "CREDITO" && num(edit.total) - num(edit.saldo) > 0)
+    v.append(el("p", { class: "alerta", text: `Esta factura tiene abonos por ${fmt(num(edit.total) - num(edit.saldo))}. Se respetarán al guardar.` }));
+  v.append(
+    el("div", { class: "caja" }, el("div", { class: "fila" }, campo("N° factura / referencia", ref), campo("Empresa", empresa), campo("Pago", metodo),
+      modo === "VENTA" && !edit ? boton({ t: "Cargar remisión pendiente", on: cargarRemision }) : null),
+      el("div", { class: "fila" }, campo(modo === "VENTA" ? "Cliente" : "Proveedor", ter), lblTer)),
+    el("div", { class: "caja" }, el("div", { class: "fila" }, campo("Producto", prod), campo("Cantidad", cant), campo(modo === "COMPRA" ? "Costo unitario" : "Precio unitario", precio),
+      boton({ t: "Añadir", tipo: "ok", on: anadir })), info),
+    el("div", { class: "fila" }, boton({ t: "Editar ítem", on: editarItem }),
+      boton({ t: "Quitar ítem", tipo: "peligro", on: () => { const s = pedirSel(tCar, "un producto"); if (s) { carrito = carrito.filter(i => i !== s); pintar(); } } })),
+    tCar.el,
+    el("div", { class: "fila", style: "margin-top:12px" }, obs),
+    el("div", { class: "fila", style: "justify-content:space-between;align-items:center" }, total,
+      boton({ t: modo === "VENTA" ? "Finalizar venta" : "Finalizar compra", tipo: "pri grande", on: finalizar })));
+  pintar();
+}
+
+/* =====================================================================
+   PRODUCTOS Y PRECIOS
+   ===================================================================== */
+function verProductos() {
+  const v = vista("Productos y precios", [
+    { t: "Nuevo producto", tipo: "pri", on: () => formProducto(null, "", verProductos) },
+    { t: "Editar", on: () => { const s = pedirSel(t); s && formProducto(s, "", verProductos); } },
+    { t: "Imprimir lista", on: () => listaPrecios("imprimir") },
+    { t: "Exportar lista", on: () => listaPrecios("csv") },
+  ]);
+  const t = tabla({ filas: lista("productos").sort((a, b) => String(a.nombre).localeCompare(b.nombre)), ph: "Código, nombre o material…",
+    extra: p => `${p.clasificacion || ""} ${p.producto_final || ""}`, onDbl: p => formProducto(p, "", verProductos), cols: [
+      { t: "Código", k: "codigo" }, { t: "Producto", k: "nombre" }, { t: "Clasificación", k: "clasificacion" },
+      { t: "Precio general", a: "r", f: p => fmt(p.precio_venta) }, { t: "% desc.", a: "c", f: p => fmtK(p.porcentaje, 1) + "%" },
+      { t: "Precio minorista", a: "r", f: p => fmt(p.precio_minorista) }, { t: "IVA", a: "c", f: p => fmtK(p.impuesto_p) + "%" }] });
+  v.append(t.el);
+}
+function listaPrecios(salida) {
+  modal("¿Qué precios desea usar?", el("p", { text: "Solo se incluyen los productos con precio mayor a cero." }), [
+    ["Precio general", "precio_venta", "PRECIOS GENERAL"], ["Precio minorista", "precio_minorista", "PRECIOS 2"]].map(([t, campoP, titulo]) => ({
+    t, tipo: "pri", on: c => {
+      c();
+      const filas = lista("productos").filter(p => num(p[campoP]) > 0).sort((a, b) => String(a.nombre).localeCompare(b.nombre));
+      if (salida === "csv") return exportarCSV(`Lista_${titulo.replace(/ /g, "_")}.csv`, ["Código", "Producto", "Precio"], filas.map(p => [p.codigo, p.nombre, p[campoP]]));
+      imprimir(`<h2 class="c">${esc(nomEmpresa())} · LISTA DE ${titulo}</h2><p class="c">Fecha: ${esc(ahora())}</p>
+        <table><tr><th>Código</th><th>Descripción</th><th class="r">Precio</th></tr>${filas.map(p => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nombre)}</td><td class="r">${fmt(p[campoP])}</td></tr>`).join("")}</table>`);
+    } })));
+}
+function formProducto(p, sugerido = "", alGuardar) {
+  const es = !!p;
+  const C = (k, d = "") => entrada({ value: p?.[k] ?? d });
+  const N = (k) => entrada({ type: "number", step: "any", value: num(p?.[k]) });
+  const cod = entrada({ value: p?.codigo || (/^\S+$/.test(sugerido) ? sugerido : ""), readonly: es });
+  const nom = entrada({ value: p?.nombre || (/\s/.test(sugerido) ? sugerido.toUpperCase() : ""), readonly: es });
+  const pre = N("precio_venta"), iva = N("impuesto_p"), por = N("porcentaje");
+  const lblMin = el("span", { class: "dato" });
+  const calc = () => { lblMin.textContent = "Precio minorista: " + fmt(num(pre.value) * (1 - num(por.value) / 100)); };
+  pre.oninput = por.oninput = calc; calc();
+  const fin = C("producto_final"), proc = C("proceso_realizado"), fac = N("factor_conversion"), cla = C("clasificacion"),
+        est = C("estado_residuo"), emp = C("emp_transformadora"), nit = C("nit_transformador"), ubi = C("ubi_transformador");
+  const tip = selector(["Reciclaje", "Reutilización", "Valorización"], p?.tipo_aprovechamiento || "Reciclaje");
+  const cuerpo = el("div", {},
+    el("div", { class: "fila" }, campo("Código", cod), campo("Nombre comercial", nom, "ancho")),
+    es ? el("p", { class: "nota", text: "El código y el nombre no se editan para no romper el historial de facturas." }) : null,
+    el("div", { class: "fila" }, campo("Precio general", pre), campo("IVA %", iva), campo("% descuento minorista", por), lblMin),
+    el("h3", { text: "Datos para certificado ambiental", style: "font:600 16px var(--f-titulo)" }),
+    el("div", { class: "fila" }, campo("Producto final", fin, "ancho"), campo("Proceso realizado", proc, "ancho")),
+    el("div", { class: "fila" }, campo("Factor CO2", fac), campo("Clasificación", cla), campo("Estado", est), campo("Aprovechamiento", tip)),
+    el("div", { class: "fila" }, campo("Empresa transformadora", emp, "ancho"), campo("NIT transformadora", nit), campo("Ubicación", ubi, "ancho")));
+  modal(es ? `Producto: ${p.nombre}` : "Nuevo producto", cuerpo, [{ t: "Cancelar", on: c => c() }, { t: "Guardar producto", tipo: "pri", on: c => {
+    const codigo = cod.value.trim(), nombre = nom.value.trim().toUpperCase();
+    if (!codigo || !nombre) return aviso("Código y nombre son obligatorios.", "alerta");
+    if (!es && (producto(codigo) || codPorNombre(nombre))) return aviso("Ya existe un producto con ese código o nombre.", "error");
+    const pv = num(pre.value), po = num(por.value);
+    const tx = new Tx();
+    tx.set("productos", idSeguro(codigo), { ...(p ? limpiar(p) : {}), codigo, nombre, precio_venta: pv, porcentaje: po, precio_minorista: pv * (1 - po / 100),
+      impuesto_p: num(iva.value), producto_final: fin.value.trim().toUpperCase(), proceso_realizado: proc.value.trim().toUpperCase(),
+      factor_conversion: num(fac.value), clasificacion: cla.value.trim().toUpperCase(), estado_residuo: est.value.trim().toUpperCase(),
+      emp_transformadora: emp.value.trim().toUpperCase(), nit_transformador: nit.value.trim().toUpperCase(), ubi_transformador: ubi.value.trim().toUpperCase(),
+      tipo_aprovechamiento: tip.value });
+    tx.commit(); c(); aviso("Producto guardado.");
+    alGuardar && alGuardar(producto(codigo));
+  } }], true);
+}
+
+/* =====================================================================
+   TERCEROS
+   ===================================================================== */
+function formTercero(t, sugerido = "", alGuardar) {
+  const es = !!t;
+  const id = entrada({ value: t?.id || (/^[\d.\-]+$/.test(sugerido) ? sugerido : ""), readonly: es });
+  const nom = entrada({ value: t?.nombre || (/^[\d.\-]+$/.test(sugerido) ? "" : String(sugerido).toUpperCase()) });
+  const tel = entrada({ value: t?.telefono || "" }), dir = entrada({ value: t?.direccion || "" });
+  const may = el("input", { type: "checkbox" }); may.checked = t?.es_mayorista == 1;
+  modal(es ? `Editar tercero ${t.id}` : "Nuevo tercero", el("div", {},
+    el("div", { class: "fila" }, campo("Identificación (NIT/CC)", id), campo("Nombre completo", nom, "ancho")),
+    el("div", { class: "fila" }, campo("Teléfono", tel), campo("Dirección", dir, "ancho")),
+    el("label", { style: "display:flex;gap:8px;align-items:center" }, may, "Es mayorista (en compras paga precio general)")),
+    [{ t: "Cancelar", on: c => c() }, { t: "Guardar", tipo: "pri", on: c => {
+      const i = id.value.trim(), n = nom.value.trim().toUpperCase();
+      if (!i || !n) return aviso("Identificación y nombre son obligatorios.", "alerta");
+      if (!es && tercero(i)) return aviso("Ya existe un tercero con esa identificación.", "error");
+      const tx = new Tx();
+      if (es) tx.upd("terceros", t._id, { nombre: n, telefono: tel.value.trim(), direccion: dir.value.trim().toUpperCase(), es_mayorista: may.checked ? 1 : 0 });
+      else tx.set("terceros", idSeguro(i), { id: i, nombre: n, telefono: tel.value.trim(), direccion: dir.value.trim().toUpperCase(), es_mayorista: may.checked ? 1 : 0, saldo_prestamo: 0 });
+      tx.commit(); c(); aviso("Tercero guardado.");
+      alGuardar && alGuardar(i);
+    } }]);
+}
+function verTerceros() {
+  let soloSaldo = false;
+  const v = vista("Terceros", [
+    { t: "Nuevo tercero", tipo: "pri", on: () => formTercero(null, "", verTerceros) },
+    { t: "Editar", on: () => { const s = pedirSel(t); s && formTercero(s, "", verTerceros); } },
+    { t: "Ver movimientos", on: () => { const s = pedirSel(t); s && verPerfil(s.id); } },
+    { t: "Solo con saldo", on: () => { soloSaldo = !soloSaldo; t.setFilas(filas()); } },
+  ]);
+  const saldos = saldosTerceros();
+  const filas = () => lista("terceros").filter(x => !soloSaldo || Math.abs(saldos.get(String(x.id)) || 0) > 0.1).sort((a, b) => String(a.nombre).localeCompare(b.nombre));
+  const t = tabla({ filas: filas(), ph: "Nombre, ID o teléfono…", onDbl: x => verPerfil(x.id), cols: [
+    { t: "ID / NIT", k: "id" }, { t: "Nombre", k: "nombre" }, { t: "Teléfono", k: "telefono" },
+    { t: "Saldo global", a: "r", f: x => fmt(saldos.get(String(x.id)) || 0), cls: x => (saldos.get(String(x.id)) || 0) < 0 ? "neg" : "" }] });
+  v.append(el("p", { class: "nota", text: "Saldo global: positivo = nos debe; negativo = le debemos. Doble clic para ver todos sus movimientos." }), t.el);
+}
+function verPerfil(id) {
+  const t = tercero(id); if (!t) return;
+  const saldo = saldoTercero(id);
+  const v = vista(t.nombre, [{ t: "Volver", on: verTerceros }, { t: "Editar datos", on: () => formTercero(t, "", () => verPerfil(id)) },
+    { t: "Cuentas abiertas", on: () => estadoCuenta(id) }, { t: "Historial total", on: () => historialTotal(id) }]);
+  v.append(el("div", { class: "caja fila", style: "justify-content:space-between" },
+    el("div", {}, el("div", { text: `ID ${t.id} · Tel ${t.telefono || "---"} · ${t.direccion || "Sin dirección"}` }),
+      el("div", { class: "nota", text: `Préstamos / anticipos: ${fmt(t.saldo_prestamo)}` })),
+    el("div", { style: "text-align:right" }, el("div", { class: "nota", text: "Saldo global (+ nos debe / − le debemos)" }),
+      el("div", { class: "total-grande num " + (saldo >= 0 ? "pos" : "neg"), text: fmt(saldo) }))));
+  const sid = String(id);
+  v.append(pestanas([
+    ["Facturas", () => tabla({ filas: lista("facturas").filter(f => String(f.tercero_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: imprimirFactura,
+      cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Tipo", k: "tipo" }, { t: "Total", a: "r", f: r => fmt(r.total) }, { t: "Saldo", a: "r", f: r => fmt(r.saldo) }, { t: "Método", k: "metodo_pago" }] }).el],
+    ["Pagos e ingresos", () => tabla({ filas: lista("pagos").filter(p => String(p.tercero_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: imprimirPago,
+      cols: [{ t: "Recibo", f: r => refPago(r.tipo, r.consecutivo) }, { t: "Fecha", k: "fecha" }, { t: "Tipo", k: "tipo" }, { t: "Valor", a: "r", f: r => fmt(r.valor) }, { t: "Detalle", k: "observacion" }] }).el],
+    ["Báscula", () => tabla({ filas: lista("bascula").filter(b => String(b.tercero_id) === sid || String(b.proveedor_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)),
+      cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Rol", f: r => String(r.tercero_id) === sid ? "Conductor" : "Proveedor" },
+        { t: "Producto", f: r => producto(r.producto_cod)?.nombre || "" }, { t: "Neto", a: "r", f: r => fmtK(r.peso_neto, 0) + " kg" }] }).el],
+    ["Remisiones", () => tabla({ filas: lista("remisiones").filter(r => String(r.cliente_id) === sid || String(r.conductor_id) === sid), onDbl: imprimirRemision,
+      cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Materiales", f: materialesRem }, { t: "Kg", a: "r", f: r => fmtK(r.cantidad, 0) }, { t: "Estado", k: "estado" }] }).el],
+  ]));
+}
+function reporteTercero(titulo, id, filas, pie) {
+  const t = tabla({ filas, buscar: false, alto: "55vh", cols: [{ t: "Fecha", k: 0 }, { t: "Documento", k: 1 }, { t: "Concepto", k: 2 },
+    { t: "Débito (+)", a: "r", f: r => r[3] > 0 ? fmt(r[3]) : "-" }, { t: "Crédito (−)", a: "r", f: r => r[3] < 0 ? fmt(-r[3]) : "-" }] });
+  const html = () => `<h2 class="c">${esc(nomEmpresa())}</h2><h3 class="c">${esc(titulo)}</h3><p>Tercero: ${esc(nomTercero(id))} · ID ${esc(id)} · ${esc(ahora())}</p>
+    <table><tr><th>Fecha</th><th>Documento</th><th>Concepto</th><th class="r">Débito</th><th class="r">Crédito</th></tr>
+    ${filas.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td class="r">${r[3] > 0 ? fmt(r[3]) : "-"}</td><td class="r">${r[3] < 0 ? fmt(-r[3]) : "-"}</td></tr>`).join("")}</table>
+    <p class="r grande">${esc(pie)}</p>`;
+  modal(`${titulo} · ${nomTercero(id)}`, el("div", {}, t.el, el("p", { class: "dato", style: "text-align:right;font-size:20px", text: pie })),
+    [{ t: "Imprimir", on: () => imprimir(html()) }, { t: "Cerrar", tipo: "pri", on: c => c() }], true);
+}
+function estadoCuenta(id) {
+  const sid = String(id), t = tercero(id), f = [];
+  if (num(t?.saldo_prestamo)) f.push(["---", "PREST", "Saldo préstamos / anticipos", num(t.saldo_prestamo)]);
+  lista("facturas").filter(x => String(x.tercero_id) === sid && num(x.saldo) > 0.1).forEach(x =>
+    f.push([x.fecha, `${x.tipo === "VENTA" ? "FV" : "FC"}-${x.consecutivo}`, x.tipo === "VENTA" ? "Venta pendiente" : "Compra pendiente", x.tipo === "VENTA" ? num(x.saldo) : -num(x.saldo)]));
+  lista("cxc").filter(x => String(x.cliente) === sid && num(x.saldo_pendiente) > 0.1).forEach(x => f.push([x.fecha, `MANUAL-${x.num}`, x.concepto || "Cuenta manual", num(x.saldo_pendiente)]));
+  lista("docs_pp").filter(x => String(x.tercero_id) === sid && num(x.saldo) > 0.1).forEach(x => f.push([x.fecha, `DOC-${x.consecutivo}`, x.concepto || "Documento por pagar", -num(x.saldo)]));
+  f.sort((a, b) => String(a[0]).localeCompare(b[0]));
+  reporteTercero("Estado de cuentas abiertas", id, f, `Saldo global neto: ${fmt(saldoTercero(id))}`);
+}
+function historialTotal(id) {
+  const sid = String(id), f = [];
+  lista("facturas").filter(x => String(x.tercero_id) === sid).forEach(x => f.push([x.fecha, `${x.tipo === "VENTA" ? "FV" : "FC"}-${x.consecutivo}`,
+    x.tipo === "VENTA" ? "Venta realizada" : "Compra realizada", x.tipo === "VENTA" ? num(x.total) : -num(x.total)]));
+  lista("pagos").filter(x => String(x.tercero_id) === sid).forEach(x => f.push([x.fecha, refPago(x.tipo, x.consecutivo),
+    x.observacion || x.grupo_contable || "", x.tipo === "PAGOS" ? num(x.valor) : -num(x.valor)]));
+  f.sort((a, b) => String(a[0]).localeCompare(b[0]));
+  const d = f.filter(r => r[3] > 0).reduce((s, r) => s + r[3], 0), c = f.filter(r => r[3] < 0).reduce((s, r) => s - r[3], 0);
+  reporteTercero("Historial total de movimientos", id, f, `Totales: débitos ${fmt(d)} · créditos ${fmt(c)}`);
+}
+
+/* =====================================================================
+   INVENTARIO Y TRASLADOS
+   ===================================================================== */
+function verInventario() {
+  let soloNeg = false;
+  const v = vista("Inventario (PEPS)", [
+    { t: "Traslado", on: () => traslado() },
+    { t: "Cubrir negativos", on: () => trasladoMasivo() },
+    { t: "Editar producto", on: () => { const s = pedirSel(t); s && formProducto(producto(s.codigo), "", verInventario); } },
+    { t: "Solo negativos", on: () => { soloNeg = !soloNeg; t.setFilas(filas()); } },
+    { t: "Exportar", on: () => exportarCSV("inventario.csv", ["Código", "Nombre", "Cantidad", "Costo promedio", "Valor"], t.visibles().map(r => [r.codigo, r.nombre, r.stock, r.prom, r.valor])) },
+  ]);
+  const filas = () => {
+    const m = new Map();
+    for (const l of DB.lotes.values()) {
+      const x = m.get(l.codigo_prod) || { s: 0, v: 0 }; x.s += num(l.cantidad_actual); x.v += num(l.cantidad_actual) * num(l.costo_compra); m.set(l.codigo_prod, x);
+    }
+    return lista("productos").map(p => { const x = m.get(p.codigo) || { s: 0, v: 0 };
+      return { codigo: p.codigo, nombre: p.nombre, clasificacion: p.clasificacion, stock: x.s, valor: x.v, prom: x.s > 0 ? x.v / x.s : 0 }; })
+      .filter(r => !soloNeg || r.stock < 0).sort((a, b) => String(a.nombre).localeCompare(b.nombre));
+  };
+  const totalEl = el("p", { class: "dato", style: "font-size:18px" });
+  const t = tabla({ filas: filas(), ph: "Código, nombre o material…", extra: r => r.clasificacion, onDbl: r => formProducto(producto(r.codigo), "", verInventario),
+    alCambiar: vis => { totalEl.textContent = "Valor del inventario mostrado: " + fmt(vis.reduce((s, r) => s + r.valor, 0)); }, cols: [
+      { t: "Código", k: "codigo" }, { t: "Nombre", k: "nombre" }, { t: "Stock", a: "r", f: r => fmtK(r.stock), cls: r => r.stock < 0 ? "neg" : "" },
+      { t: "Costo prom.", a: "r", f: r => fmt(r.prom) }, { t: "Valor", a: "r", f: r => fmt(r.valor) }] });
+  v.append(t.el, totalEl);
+}
+function aplicarTraslados(lista_) {
+  const tx = new Tx();
+  for (const [ori, des, cant] of lista_) {
+    const costo = costoPromedio(ori);
+    salidaPEPS(tx, ori, cant);
+    entradaLote(tx, des, cant, costo);
+  }
+  tx.commit();
+}
+function traslado() {
+  const ori = buscador({ fuente: fuenteProductos, ph: "Material de origen", ancho: 380 });
+  const des = buscador({ fuente: fuenteProductos, ph: "Material de destino", ancho: 380 });
+  const cant = entrada({ type: "number", step: "any", style: "width:150px" });
+  modal("Traslado entre materiales", el("div", {}, campo("Sale de", ori), campo("Entra a", des), campo("Cantidad (kg)", cant)), [
+    { t: "Cancelar", on: c => c() },
+    { t: "Aplicar traslado", tipo: "pri", on: async c => {
+      const o = ori.get(), d = des.get(), k = num(cant.value);
+      if (!producto(o) || !producto(d) || k <= 0) return aviso("Elija dos productos válidos y una cantidad.", "alerta");
+      if (o === d) return aviso("El origen y el destino no pueden ser el mismo.", "alerta");
+      if (!await confirmar(`¿Trasladar ${fmtK(k)} kg de ${producto(o).nombre} a ${producto(d).nombre}?`)) return;
+      aplicarTraslados([[o, d, k]]); c(); aviso("Traslado aplicado."); verInventario();
+    } }]);
+}
+function trasladoMasivo() {
+  const sm = stockMapa();
+  const neg = lista("productos").filter(p => (sm.get(p.codigo) || 0) < 0);
+  if (!neg.length) return aviso("No hay productos con saldo negativo.");
+  const filas = neg.map(p => ({ p, falta: -(sm.get(p.codigo) || 0), ori: buscador({ fuente: fuenteProductos, ph: "Origen…", ancho: 300 }) }));
+  modal("Cubrir saldos negativos", el("div", {}, el("p", { class: "nota", text: "Elija de qué material sale cada faltante. La cantidad se ajusta a cero." }),
+    filas.map(f => el("div", { class: "fila" }, el("span", { style: "width:300px", text: `${f.p.codigo} · ${f.p.nombre}` }),
+      el("span", { class: "neg num", style: "width:110px", text: fmtK(f.falta) + " kg" }), f.ori.el))), [
+    { t: "Cancelar", on: c => c() },
+    { t: "Aplicar traslados", tipo: "pri", on: async c => {
+      const l = [];
+      for (const f of filas) { const o = f.ori.get(); if (!o) continue;
+        if (!producto(o)) return aviso(`Origen inválido: ${o}`, "alerta");
+        if (o === f.p.codigo) return aviso(`El origen y el destino no pueden ser iguales (${o}).`, "alerta");
+        l.push([o, f.p.codigo, f.falta]); }
+      if (!l.length) return aviso("No eligió ningún origen.", "alerta");
+      if (!await confirmar(`¿Aplicar ${l.length} traslado(s)?`)) return;
+      aplicarTraslados(l); c(); aviso("Traslados aplicados."); verInventario();
+    } }], true);
+}
+
+/* =====================================================================
+   INGRESOS Y PAGOS
+   ===================================================================== */
+function verPagos(mod) {
+  const v = vista(mod === "INGRESOS" ? "Ingresos" : "Pagos y gastos", [
+    { t: mod === "INGRESOS" ? "Nuevo ingreso" : "Nuevo pago", tipo: "pri", on: () => formPago(mod) },
+    { t: mod === "INGRESOS" ? "Cuentas por cobrar" : "Cuentas por pagar", on: () => verPendientes(mod) },
+    { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirPago(s); } },
+    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) formPago(mod, s); } },
+    { t: "Borrar", tipo: "peligro", on: async () => {
+      const s = pedirSel(t); if (!s || !await pedirClave()) return;
+      if (await confirmar(`¿Borrar el ${refPago(mod, s.consecutivo)}?\nSe devuelven los saldos de los documentos que abonó.`)) {
+        const tx = new Tx(); revertirPago(tx, s); tx.commit(); aviso("Registro borrado."); verPagos(mod);
+      } } },
+    { t: "Exportar", on: () => exportarCSV(`${mod}.csv`, ["N°", "Fecha", "Tercero", "Empresa", "Grupo", "Valor", "Forma", "Detalle", "Ref"],
+      t.visibles().map(p => [p.consecutivo, p.fecha, nomTercero(p.tercero_id), p.empresa, p.grupo_contable, p.valor, p.forma_pago, p.observacion, p.id_factura])) },
+  ]);
+  const t = tabla({ filas: lista("pagos").filter(p => p.tipo === mod).sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirPago,
+    ph: "Tercero, empresa, grupo, documento…", extra: p => p.tercero_id, cols: [
+      { t: "N°", f: p => refPago(p.tipo, p.consecutivo) }, { t: "Fecha", k: "fecha" }, { t: "Tercero", f: p => nomTercero(p.tercero_id) },
+      { t: "Empresa", k: "empresa" }, { t: "Grupo", k: "grupo_contable" }, { t: "Valor", a: "r", f: p => fmt(p.valor) },
+      { t: "Forma", k: "forma_pago", a: "c" }, { t: "Detalle", k: "observacion" }, { t: "Ref", k: "id_factura" }] });
+  v.append(t.el);
+}
+function formPago(mod, edit = null, pre = {}) {
+  const v = vista(edit ? `Editando ${refPago(mod, edit.consecutivo)}` : (mod === "INGRESOS" ? "Nuevo ingreso" : "Nuevo pago"), [{ t: "Volver", on: () => verPagos(mod) }]);
+  const d = edit || pre;
+  const lblTer = el("span", { class: "dato" });
+  const mostrarTer = id => { const t = tercero(id); lblTer.textContent = t ? `${t.nombre} · Saldo global ${fmt(saldoTercero(id))} · Préstamos ${fmt(t.saldo_prestamo)}` : ""; };
+  const ter = buscador({ fuente: fuenteTerceros, ph: "Tercero (ID o nombre)", valor: d.tercero_id, ancho: 300, onSel: mostrarTer,
+    alNoEncontrar: t => formTercero(null, t, id => { ter.poner(id); mostrarTer(id); }) });
+  mostrarTer(d.tercero_id);
+  const emp = buscador({ fuente: fuenteEmpresas, ph: "Empresa", valor: d.empresa || empresaDefecto(), ancho: 180 });
+  const refs = entrada({ value: d.id_factura || "", placeholder: "FAC-5, DOC-2, MANUAL-1…", style: "width:260px" });
+  const grupo = buscador({ fuente: fuenteGrupos, ph: "Grupo contable", valor: d.grupo_contable, ancho: 240 });
+  const valor = entrada({ type: "number", step: "any", value: d.valor ? num(d.valor) : "", style: "width:170px" });
+  const forma = selector(["CAJA", "BANCOS", "CRUCE", "MULTIPLE"], d.forma_pago || "CAJA");
+  const vCaja = entrada({ type: "number", step: "any", placeholder: "$ caja", value: num(d.valor_caja) || "", style: "width:130px" });
+  const vBan = entrada({ type: "number", step: "any", placeholder: "$ bancos", value: num(d.valor_bancos) || "", style: "width:130px" });
+  const vCru = entrada({ type: "number", step: "any", placeholder: "$ cruce", value: num(d.valor_cruce) || "", style: "width:130px" });
+  const desglose = el("div", { class: "fila" }, campo("Caja", vCaja), campo("Bancos", vBan), campo("Cruce", vCru));
+  const mostrarDesglose = () => { desglose.hidden = forma.value !== "MULTIPLE"; };
+  forma.onchange = mostrarDesglose; mostrarDesglose();
+  const obs = entrada({ value: d.observacion || "", placeholder: "Observaciones", style: "width:100%" });
+
+  function elegirDocs() {
+    const tid = ter.get();
+    if (!tercero(tid)) return aviso("Seleccione primero un tercero.", "alerta");
+    const s = String(tid), docs = [];
+    const tipoF = mod === "INGRESOS" ? "VENTA" : "COMPRA";
+    lista("facturas").filter(f => f.tipo === tipoF && String(f.tercero_id) === s && num(f.saldo) > 0).forEach(f => docs.push([`FAC-${f.consecutivo}`, f.fecha, `Factura de ${tipoF.toLowerCase()}`, num(f.saldo)]));
+    if (mod === "INGRESOS") lista("cxc").filter(c => String(c.cliente) === s && num(c.saldo_pendiente) > 0).forEach(c => docs.push([`MANUAL-${c.num}`, c.fecha, c.concepto || "Cuenta manual", num(c.saldo_pendiente)]));
+    else lista("docs_pp").filter(x => String(x.tercero_id) === s && num(x.saldo) > 0).forEach(x => docs.push([`DOC-${x.consecutivo}`, x.fecha, x.concepto || "Documento", num(x.saldo)]));
+    docs.sort((a, b) => String(a[1]).localeCompare(b[1]));
+    if (!docs.length) return aviso("Este tercero no tiene documentos pendientes.");
+    const checks = docs.map(x => { const c = el("input", { type: "checkbox" }); return [c, x]; });
+    modal("Documentos pendientes de " + nomTercero(tid), el("div", { style: "display:grid;gap:8px" },
+      checks.map(([c, x]) => el("label", { style: "display:flex;gap:10px;align-items:center" }, c, `${x[0]} · ${x[2]} · ${x[1]} · saldo ${fmt(x[3])}`))), [
+      { t: "Aceptar", tipo: "pri", on: cerrar => {
+        const el_ = checks.filter(([c]) => c.checked).map(([, x]) => x);
+        cerrar(); if (!el_.length) return;
+        refs.value = el_.map(x => x[0]).join(", "); valor.value = el_.reduce((s, x) => s + x[3], 0);
+        if (!grupo.get()) grupo.poner(mod === "INGRESOS" ? "CTAS POR COBRAR" : "PROVEEDORES");
+      } }]);
+  }
+  async function guardar() {
+    const tid = ter.get(), total = num(valor.value), e = emp.get().toUpperCase(), g = grupo.get().toUpperCase();
+    if (!tercero(tid)) return aviso("Seleccione un tercero válido.", "alerta");
+    if (!e || !g || total <= 0) return aviso("Empresa, grupo y un valor mayor a cero son obligatorios.", "alerta");
+    let caja = 0, bancos = 0, cruce = 0;
+    if (forma.value === "MULTIPLE") {
+      caja = num(vCaja.value); bancos = num(vBan.value); cruce = num(vCru.value);
+      if (Math.abs(caja + bancos + cruce - total) > 0.5) return aviso(`El desglose (${fmt(caja + bancos + cruce)}) no coincide con el valor (${fmt(total)}).`, "error");
+    } else if (forma.value === "CAJA") caja = total; else if (forma.value === "BANCOS") bancos = total; else cruce = total;
+    // Las confirmaciones van ANTES de modificar cualquier dato.
+    const docs = resolverDocs(mod, refs.value);
+    const reales = separarRefs(refs.value);
+    const devuelto = id => (edit?.aplicado || []).filter(a => a.id === id).reduce((s, a) => s + num(a.m), 0);
+    if (docs.length < reales.length && !await confirmar("Algunas referencias no se encontraron.\n¿Guardar de todos modos?")) return;
+    const saldoDocs = docs.reduce((s, x) => s + x.saldo + devuelto(x.id), 0);
+    if (docs.length && total > saldoDocs + 0.5 && !await confirmar(`El valor (${fmt(total)}) supera el saldo de los documentos (${fmt(saldoDocs)}).\n¿Guardar de todos modos?`)) return;
+    const tx = new Tx();
+    if (edit) revertirPago(tx, obt("pagos", edit._id) || edit);
+    const r = registrarPago(tx, { mod, ter: tid, valor: total, empresa: e, grupo: g, obs: obs.value.trim(), refs: refs.value.trim(),
+      forma: forma.value, caja, bancos, cruce, fecha: edit?.fecha, numero: edit?.consecutivo, id: edit?._id });
+    tx.commit();
+    aviso(`${refPago(mod, r.numero)} guardado.`);
+    verPagos(mod);
+    imprimirPago(obt("pagos", r.id));
+  }
+  v.append(el("div", { class: "caja" },
+    el("div", { class: "fila" }, campo("Tercero", ter), lblTer),
+    el("div", { class: "fila" }, campo("Empresa", emp), campo("Documentos que paga", refs), boton({ t: "Elegir documentos", on: elegirDocs }),
+      campo("Grupo contable", grupo), boton({ t: "Plan de cuentas", on: () => planCuentas(n => grupo.poner(n)) })),
+    el("div", { class: "fila" }, campo("Valor total", valor), campo("Forma de pago", forma)), desglose,
+    el("div", { class: "fila" }, obs)),
+    boton({ t: "Guardar registro", tipo: "pri grande", on: guardar }));
+  if (edit) aviso(`Editando ${refPago(mod, edit.consecutivo)}. Se mantiene la fecha original: ${edit.fecha}`, "alerta");
+}
+function verPendientes(mod) {
+  const venta = mod === "INGRESOS";
+  const v = vista(venta ? "Cuentas por cobrar" : "Cuentas por pagar", [
+    { t: "Volver", on: () => verPagos(mod) },
+    { t: venta ? "Nueva cuenta manual" : "Nuevo documento por pagar", on: () => venta ? formCxc(() => verPendientes(mod)) : formDocPP(() => verPendientes(mod)) },
+    { t: "Registrar pago del seleccionado", tipo: "pri", on: () => { const s = pedirSel(t); s && pagar(s); } },
+  ]);
+  const filas = [];
+  lista("facturas").filter(f => f.tipo === (venta ? "VENTA" : "COMPRA") && num(f.saldo) > 0).forEach(f => filas.push({ ref: `FAC-${f.consecutivo}`, fecha: f.fecha, ter: f.tercero_id, total: num(f.total), saldo: num(f.saldo), origen: "Factura" }));
+  if (venta) lista("cxc").filter(c => num(c.saldo_pendiente) > 0).forEach(c => filas.push({ ref: `MANUAL-${c.num}`, fecha: c.fecha, ter: c.cliente, total: num(c.valor_total), saldo: num(c.saldo_pendiente), origen: "Manual" }));
+  else lista("docs_pp").filter(d => num(d.saldo) > 0).forEach(d => filas.push({ ref: `DOC-${d.consecutivo}`, fecha: d.fecha, ter: d.tercero_id, total: num(d.monto_total), saldo: num(d.saldo), origen: "Documento" }));
+  filas.sort((a, b) => String(a.fecha).localeCompare(b.fecha));
+  const pagar = s => formPago(mod, null, { tercero_id: s.ter, id_factura: s.ref, valor: s.saldo, grupo_contable: venta ? "CTAS POR COBRAR" : "PROVEEDORES" });
+  const totalEl = el("p", { class: "total-grande num neg" });
+  const t = tabla({ filas, onDbl: pagar, ph: "Tercero o documento…", extra: r => r.ter,
+    alCambiar: vis => totalEl.textContent = "Total pendiente: " + fmt(vis.reduce((s, r) => s + r.saldo, 0)), cols: [
+      { t: "Documento", k: "ref" }, { t: "Fecha", k: "fecha" }, { t: "Tercero", f: r => nomTercero(r.ter) },
+      { t: "Total", a: "r", f: r => fmt(r.total) }, { t: "Saldo", a: "r", f: r => fmt(r.saldo) }, { t: "Origen", k: "origen", a: "c" }] });
+  v.append(el("p", { class: "nota", text: "Doble clic en un documento para registrar su pago." }), t.el, totalEl);
+}
+function planCuentas(alElegir) {
+  let m;
+  const elegir = async g => {
+    let nombre = g.nombre;
+    if (String(g.codigo).length === 4) {   // Cuenta mayor: crear / usar un auxiliar
+      const aux = await pedirTexto("Auxiliar", `Cuenta mayor ${g.codigo}. Dígitos del auxiliar (ej. 05):`);
+      if (!aux) return;
+      const n = await pedirTexto("Nombre", `Nombre del auxiliar ${g.codigo}${aux}:`);
+      if (!n) return;
+      nombre = n.trim().toUpperCase();
+      const tx = new Tx(); tx.set("grupos", idSeguro(nombre), { nombre, codigo: `${g.codigo}${aux.trim()}` }); tx.commit();
+    }
+    m.cerrar(); alElegir(nombre);
+  };
+  const t = tabla({ filas: lista("grupos").sort((a, b) => String(a.codigo).localeCompare(String(b.codigo))), alto: "50vh", onDbl: elegir,
+    cols: [{ t: "Código", k: "codigo" }, { t: "Cuenta", k: "nombre" }] });
+  m = modal("Plan de cuentas", el("div", {}, el("p", { class: "nota", text: "Al elegir una cuenta mayor (4 dígitos) se crea un auxiliar." }), t.el),
+    [{ t: "Elegir", tipo: "pri", on: () => { const s = pedirSel(t); s && elegir(s); } }]);
+}
+
+/* =====================================================================
+   CAJA Y ARQUEO
+   ===================================================================== */
+function verCaja() {
+  const v = vista("Caja (efectivo)");
+  const movs = movimientosCaja();
+  const saldo = movs.reduce((s, m) => s + m[3] - m[4], 0);
+  v.append(el("div", { class: "caja", style: "text-align:center" }, el("div", { class: "nota", text: "Efectivo disponible en caja" }),
+    el("div", { class: "total-grande num " + (saldo >= 0 ? "" : "neg"), style: "font-size:42px", text: fmt(saldo) })));
+  v.append(tabla({ filas: movs, ph: "Movimiento, documento, tercero, fecha…", cols: [{ t: "Fecha", k: 0 }, { t: "Movimiento", k: 1 }, { t: "Detalle", k: 2 },
+    { t: "Entrada", a: "r", f: m => m[3] ? fmt(m[3]) : "" }, { t: "Salida", a: "r", f: m => m[4] ? fmt(m[4]) : "" }] }).el);
+}
+const DENOM = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100];
+function verArqueos() {
+  const v = vista("Arqueo de caja", [{ t: "Nuevo cierre", tipo: "pri", on: formArqueo }, { t: "Reimprimir", on: () => { const s = pedirSel(t); s && imprimirArqueo(s); } }]);
+  const t = tabla({ filas: lista("arqueos").sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: imprimirArqueo, cols: [
+    { t: "N°", k: "num", a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Sistema", a: "r", f: r => fmt(r.saldo_sistema) },
+    { t: "Contado", a: "r", f: r => fmt(r.saldo_fisico) }, { t: "Diferencia", a: "r", f: r => fmt(r.diferencia), cls: r => Math.abs(num(r.diferencia)) < 0.5 ? "pos" : num(r.diferencia) > 0 ? "" : "neg" },
+    { t: "Estado", a: "c", f: r => Math.abs(num(r.diferencia)) < 0.5 ? "Cuadrado" : num(r.diferencia) > 0 ? "Sobrante" : "Faltante" }, { t: "Usuario", k: "usuario" }] });
+  v.append(t.el);
+}
+function formArqueo() {
+  const v = vista("Nuevo cierre de caja", [{ t: "Volver", on: verArqueos }]);
+  const sistema = saldoCaja();
+  const ins = DENOM.map(d => [d, entrada({ type: "number", min: 0, value: 0, style: "width:90px" }), el("span", { class: "num" })]);
+  const fis = el("div", { class: "total-grande num" }), dif = el("div", { class: "total-grande num" });
+  let contado = 0;
+  const calc = () => {
+    contado = 0;
+    ins.forEach(([d, i, s]) => { const sub = num(i.value) * d; contado += sub; s.textContent = fmt(sub); });
+    fis.textContent = fmt(contado);
+    const x = contado - sistema; dif.textContent = fmt(x) + (Math.abs(x) < 0.5 ? " · cuadrado" : x > 0 ? " · sobra" : " · falta");
+    dif.className = "total-grande num " + (Math.abs(x) < 0.5 ? "pos" : x > 0 ? "" : "neg");
+  };
+  ins.forEach(([, i]) => i.oninput = calc); calc();
+  v.append(el("div", { class: "fila", style: "align-items:flex-start;gap:24px" },
+    el("div", { class: "caja" }, el("h3", { text: "Billetes y monedas" }), ins.map(([d, i, s]) => el("div", { class: "fila", style: "margin-bottom:6px" },
+      el("span", { class: "num", style: "width:90px", text: fmt(d) }), i, s))),
+    el("div", { class: "caja", style: "min-width:300px" },
+      el("div", { class: "nota", text: "Saldo en sistema" }), el("div", { class: "total-grande num", text: fmt(sistema) }),
+      el("div", { class: "nota", text: "Contado", style: "margin-top:12px" }), fis,
+      el("div", { class: "nota", text: "Diferencia", style: "margin-top:12px" }), dif,
+      el("div", { style: "margin-top:18px" }, boton({ t: "Cerrar caja y guardar", tipo: "pri grande", on: async () => {
+        if (!await confirmar(`¿Cerrar caja?\nSistema: ${fmt(sistema)}\nContado: ${fmt(contado)}`)) return;
+        const tx = new Tx();
+        const id = tx.set("arqueos", null, { num: siguiente("arqueos", () => true, "num"), fecha: ahora(true), saldo_sistema: sistema, saldo_fisico: contado,
+          diferencia: contado - sistema, detalles: ins.filter(([, i]) => num(i.value) > 0).map(([d, i]) => `${num(i.value)}x${d}`).join(", "),
+          usuario: auth?.currentUser?.email || "ADMIN" });
+        tx.commit(); aviso("Cierre guardado."); verArqueos(); imprimirArqueo(obt("arqueos", id));
+      } })))));
+}
+function imprimirArqueo(a) {
+  let det = String(a.detalles || "");
+  if (det.includes("FISICO: [")) det = det.split("FISICO: [")[1].split("]")[0];
+  const lineas = det.split(",").map(x => x.trim()).filter(x => x.includes("x")).map(x => { const [c, v] = x.split("x"); return `${c} x ${fmt(v)} = ${fmt(num(c) * num(v))}`; });
+  imprimir(`${encabezadoTirilla()}<div class="c"><b>CIERRE DE CAJA N° ${a.num}</b><br>${esc(a.fecha)}</div><div class="linea"></div>
+    Saldo sistema: ${fmt(a.saldo_sistema)}<br>Saldo contado: ${fmt(a.saldo_fisico)}<br><b>${Math.abs(num(a.diferencia)) < 0.5 ? "CUADRADO" : "Diferencia: " + fmt(a.diferencia)}</b>
+    <div class="linea"></div><b>Detalle del efectivo</b><br>${lineas.join("<br>")}<div class="firmas"><div style="width:80%">Firma responsable</div></div>`, "tirilla");
+}
+
+/* =====================================================================
+   CARTERA MANUAL Y DOCUMENTOS POR PAGAR
+   ===================================================================== */
+function verCxc() {
+  const v = vista("Cartera manual", [
+    { t: "Nueva cuenta", tipo: "pri", on: () => formCxc(verCxc) },
+    { t: "Registrar abono", on: () => { const s = pedirSel(t); if (!s) return;
+      if (num(s.saldo_pendiente) <= 0) return aviso("Esta cuenta ya está pagada.");
+      formPago("INGRESOS", null, { tercero_id: s.cliente, id_factura: `MANUAL-${s.num}`, valor: num(s.saldo_pendiente), empresa: s.empresa,
+        grupo_contable: "CTAS POR COBRAR", observacion: `Abono cuenta manual #${s.num}` }); } },
+  ]);
+  const t = tabla({ filas: lista("cxc").sort((a, b) => num(b.num) - num(a.num)), ph: "Cliente, concepto, empresa…", cols: [
+    { t: "N°", k: "num", a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" }, { t: "Cliente", f: c => nomTercero(c.cliente) },
+    { t: "Concepto", k: "concepto" }, { t: "Total", a: "r", f: c => fmt(c.valor_total) }, { t: "Saldo", a: "r", f: c => fmt(c.saldo_pendiente) },
+    { t: "Estado", a: "c", f: c => num(c.saldo_pendiente) > 0.5 ? "Pendiente" : "Pagado", cls: c => num(c.saldo_pendiente) > 0.5 ? "neg" : "pos" }] });
+  v.append(t.el);
+}
+function formCxc(alGuardar) {
+  const emp = selEmpresas(), cli = buscador({ fuente: fuenteTerceros, ph: "Cliente (ID o nombre)", ancho: 320 });
+  const con = entrada({ style: "width:100%" }), val = entrada({ type: "number", step: "any" });
+  modal("Nueva cuenta por cobrar", el("div", {}, campo("Empresa que cobra", emp), campo("Cliente", cli), campo("Concepto", con), campo("Valor", val)), [
+    { t: "Cancelar", on: c => c() },
+    { t: "Guardar", tipo: "pri", on: c => {
+      if (!tercero(cli.get()) || num(val.value) <= 0) return aviso("Cliente válido y valor son obligatorios.", "alerta");
+      const tx = new Tx();
+      tx.set("cxc", null, { num: siguiente("cxc", () => true, "num"), fecha: ahora(), cliente: cli.get(), concepto: con.value.trim(),
+        empresa: emp.value, valor_total: num(val.value), saldo_pendiente: num(val.value), estado: "PENDIENTE" });
+      tx.commit(); c(); aviso("Cuenta creada."); alGuardar && alGuardar();
+    } }]);
+}
+function verDocsPP() {
+  const v = vista("Documentos por pagar", [{ t: "Nuevo documento", tipo: "pri", on: () => formDocPP(verDocsPP) },
+    { t: "Pagar seleccionado", on: () => { const s = pedirSel(t); if (s && num(s.saldo) > 0) formPago("PAGOS", null, { tercero_id: s.tercero_id, id_factura: `DOC-${s.consecutivo}`, valor: num(s.saldo), empresa: s.empresa, grupo_contable: "CUENTAS POR PAGAR" }); } }]);
+  const t = tabla({ filas: lista("docs_pp").sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), ph: "Tercero, concepto, empresa…", cols: [
+    { t: "N°", f: d => "#" + d.consecutivo, a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" }, { t: "Tercero", f: d => nomTercero(d.tercero_id) },
+    { t: "Concepto", k: "concepto" }, { t: "Total", a: "r", f: d => fmt(d.monto_total) }, { t: "Saldo", a: "r", f: d => fmt(d.saldo) },
+    { t: "Estado", a: "c", f: d => num(d.saldo) > 0.5 ? "Pendiente" : "Pagado", cls: d => num(d.saldo) > 0.5 ? "neg" : "pos" }] });
+  v.append(t.el);
+}
+function formDocPP(alGuardar) {
+  const emp = selEmpresas(), ter = buscador({ fuente: fuenteTerceros, ph: "Proveedor (ID o nombre)", ancho: 320 });
+  const con = entrada({ style: "width:100%", placeholder: "Ej: reparación techo" }), val = entrada({ type: "number", step: "any" });
+  modal("Nuevo documento por pagar", el("div", {}, campo("Empresa", emp), campo("Proveedor", ter), campo("Concepto", con), campo("Valor", val)), [
+    { t: "Cancelar", on: c => c() },
+    { t: "Guardar", tipo: "pri", on: c => {
+      if (!tercero(ter.get()) || num(val.value) <= 0) return aviso("Proveedor válido y valor son obligatorios.", "alerta");
+      const tx = new Tx();
+      tx.set("docs_pp", null, { consecutivo: siguiente("docs_pp"), fecha: ahora(), tercero_id: ter.get(), concepto: con.value.trim(),
+        monto_total: num(val.value), saldo: num(val.value), estado: "PENDIENTE", empresa: emp.value });
+      tx.commit(); c(); aviso("Documento registrado."); alGuardar && alGuardar();
+    } }]);
+}
+
+/* =====================================================================
+   CONTABILIDAD (calculada a partir de facturas, pagos y documentos)
+   ===================================================================== */
+function verContabilidad() {
+  const ini = entrada({ type: "date", value: inicioMes() }), fin = entrada({ type: "date", value: hoy() });
+  const emp = selEmpresas();
+  let datos = null;
+  const cont = el("div");
+  const v = vista("Contabilidad", [{ t: "Generar", tipo: "pri", on: () => generar() }, { t: "Imprimir reporte", on: () => datos && imprimirConta() }]);
+  v.append(el("div", { class: "caja fila" }, campo("Desde", ini), campo("Hasta", fin), campo("Empresa", emp)), cont);
+  function generar() {
+    const fi = ini.value + " 00:00", ff = fin.value + " 23:59", e = emp.value;
+    const A = asientos().filter(a => a.emp === e);
+    const agrupar = (filas) => { const m = new Map();
+      filas.forEach(a => { const x = m.get(a.cta) || { cta: a.cta, nom: a.nom, deb: 0, cre: 0 }; x.deb += a.deb; x.cre += a.cre; m.set(a.cta, x); });
+      return [...m.values()].sort((a, b) => a.cta.localeCompare(b.cta)); };
+    const periodo = A.filter(a => a.fecha >= fi && a.fecha <= ff), acum = A.filter(a => a.fecha <= ff);
+    const pyg = agrupar(periodo.filter(a => "4567".includes(a.cta[0]))).map(x => ({ ...x, val: x.cta[0] === "4" ? x.cre - x.deb : x.deb - x.cre }));
+    const ingresos = pyg.filter(x => x.cta[0] === "4").reduce((s, x) => s + x.val, 0), gastos = pyg.filter(x => x.cta[0] !== "4").reduce((s, x) => s + x.val, 0);
+    const utilAcum = acum.reduce((s, a) => s + (a.cta[0] === "4" ? a.cre - a.deb : "567".includes(a.cta[0]) ? -(a.deb - a.cre) : 0), 0);
+    const bal = agrupar(acum.filter(a => "123".includes(a.cta[0]))).map(x => ({ ...x, val: x.cta[0] === "1" ? x.deb - x.cre : x.cre - x.deb }));
+    const act = bal.filter(x => x.cta[0] === "1").reduce((s, x) => s + x.val, 0), pasPat = bal.filter(x => x.cta[0] !== "1").reduce((s, x) => s + x.val, 0) + utilAcum;
+    datos = { fi, ff, e, pyg, ingresos, gastos, bal, utilAcum, act, pasPat, periodo, A };
+    const aux = x => auxiliar(x.cta, x.nom, A.filter(a => a.cta === x.cta && a.fecha >= fi && a.fecha <= ff));
+    const tCols = [{ t: "Cuenta", k: "cta" }, { t: "Concepto", k: "nom" }, { t: "Valor", a: "r", f: x => fmt(x.val) }];
+    cont.innerHTML = "";
+    cont.append(pestanas([
+      ["Estado de resultados", () => el("div", {}, tabla({ filas: pyg, buscar: false, cols: tCols, onDbl: aux }).el,
+        el("p", { text: `Ingresos ${fmt(ingresos)} · Costos y gastos ${fmt(gastos)}` }),
+        el("p", { class: "total-grande num " + (ingresos - gastos >= 0 ? "pos" : "neg"), text: `Utilidad del periodo: ${fmt(ingresos - gastos)}` }))],
+      ["Balance general", () => el("div", {}, tabla({ filas: [...bal, { cta: "3605", nom: "RESULTADO DEL EJERCICIO (ACUMULADO)", val: utilAcum }], buscar: false, cols: tCols, onDbl: x => x.cta !== "3605" && aux(x) }).el,
+        el("p", { class: "dato", style: "font-size:18px", text: `Activo ${fmt(act)} · Pasivo + patrimonio ${fmt(pasPat)} · ${Math.abs(act - pasPat) <= 1 ? "Cuadrado" : "Diferencia " + fmt(act - pasPat)}` }))],
+      ["Movimientos", () => tabla({ filas: [...periodo].sort((a, b) => String(b.fecha).localeCompare(a.fecha)), ph: "Documento, cuenta, detalle…",
+        cols: [{ t: "Fecha", k: "fecha" }, { t: "Doc", k: "ref" }, { t: "Cuenta", k: "cta" }, { t: "Nombre", k: "nom" }, { t: "Débito", a: "r", f: a => fmt(a.deb) }, { t: "Crédito", a: "r", f: a => fmt(a.cre) }, { t: "Detalle", k: "det" }] }).el],
+    ]));
+    cont.prepend(el("p", { class: "nota", text: "Doble clic en una cuenta para ver su auxiliar." }));
+  }
+  function imprimirConta() {
+    const d = datos, filas = l => l.map(x => `<tr><td>${esc(x.cta)}</td><td>${esc(x.nom)}</td><td class="r">${fmt(x.val)}</td></tr>`).join("");
+    imprimir(`<h2 class="c">${esc(d.e)}</h2><h3 class="c">Estado de resultados</h3><p class="c">Periodo: ${esc(d.fi.slice(0, 10))} al ${esc(d.ff.slice(0, 10))}</p>
+      <table><tr><th>Cuenta</th><th>Concepto</th><th class="r">Valor</th></tr>${filas(d.pyg)}</table>
+      <p class="r grande">Utilidad del periodo: ${fmt(d.ingresos - d.gastos)}</p><div class="salto"></div>
+      <h2 class="c">${esc(d.e)}</h2><h3 class="c">Balance general al ${esc(d.ff.slice(0, 10))}</h3>
+      <table><tr><th>Cuenta</th><th>Concepto</th><th class="r">Saldo</th></tr>${filas(d.bal)}<tr><td>3605</td><td>RESULTADO DEL EJERCICIO</td><td class="r">${fmt(d.utilAcum)}</td></tr></table>
+      <p class="r grande">Activo ${fmt(d.act)} · Pasivo + patrimonio ${fmt(d.pasPat)}</p>
+      <div class="firmas"><div>Contador / administrador</div><div>Revisado</div></div>`);
+  }
+  generar();
+}
+function auxiliar(cta, nom, movs) {
+  const deb = /^[1567]/.test(cta);
+  let saldo = 0;
+  const filas = [...movs].sort((a, b) => String(a.fecha).localeCompare(b.fecha)).map(a => ({ ...a, saldo: saldo += deb ? a.deb - a.cre : a.cre - a.deb }));
+  modal(`Auxiliar ${cta} · ${nom}`, tabla({ filas, alto: "60vh", cols: [{ t: "Fecha", k: "fecha" }, { t: "Doc", k: "ref" }, { t: "Detalle", k: "det" },
+    { t: "Débito", a: "r", f: a => fmt(a.deb) }, { t: "Crédito", a: "r", f: a => fmt(a.cre) }, { t: "Saldo", a: "r", f: a => fmt(a.saldo) }] }).el,
+    [{ t: "Cerrar", tipo: "pri", on: c => c() }], true);
+}
+
+/* =====================================================================
+   CERTIFICADOS AMBIENTALES
+   ===================================================================== */
+function verCertificados() {
+  const marcados = new Set();
+  const ini = entrada({ type: "date", value: inicioMes() }), fin = entrada({ type: "date", value: hoy() });
+  const filas = () => lista("facturas").filter(f => f.tipo === "COMPRA" && f.fecha >= ini.value && f.fecha <= fin.value + " 23:59")
+    .sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
+  const v = vista("Certificados ambientales", [
+    { t: "Marcar todos los visibles", on: () => { t.visibles().forEach(f => marcados.add(f._id)); t.pintar(); } },
+    { t: "Desmarcar todos", on: () => { marcados.clear(); t.pintar(); } },
+    { t: "Imprimir certificados marcados", tipo: "pri", on: () => {
+      const sel = lista("facturas").filter(f => marcados.has(f._id));
+      if (!sel.length) return aviso("Marque al menos una compra (clic en la fila).", "alerta");
+      imprimir(sel.map(certificadoHTML).join('<div class="salto"></div>'));
+    } }]);
+  const t = tabla({ filas: filas(), ph: "Proveedor o ID…", extra: f => f.tercero_id, cols: [
+    { t: "Sel", a: "c", f: f => marcados.has(f._id) ? "✔" : "" }, { t: "N° compra", f: f => "#" + f.consecutivo }, { t: "Fecha", k: "fecha" },
+    { t: "Proveedor", f: f => nomTercero(f.tercero_id) }, { t: "Total", a: "r", f: f => fmt(f.total) }, { t: "Kg", a: "r", f: f => fmtK((f.items || []).reduce((s, i) => s + num(i.cant), 0), 0) }] });
+  t.el.addEventListener("click", e => { const tr = e.target.closest("tbody tr"); if (!tr) return;
+    const f = t.sel(); if (!f) return; marcados.has(f._id) ? marcados.delete(f._id) : marcados.add(f._id); t.pintar(); });
+  ini.onchange = fin.onchange = () => t.setFilas(filas());
+  v.append(el("div", { class: "fila" }, campo("Desde", ini), campo("Hasta", fin), el("span", { class: "nota", text: "Clic en una fila para marcarla o desmarcarla." })), t.el);
+}
+function certificadoHTML(f) {
+  const c = cfg(), t = tercero(f.tercero_id) || {};
+  const items = (f.items || []).map(i => ({ ...i, p: producto(i.cod || codPorNombre(i.nom)) || {} }));
+  const totalKg = items.reduce((s, i) => s + num(i.cant), 0), co2 = items.reduce((s, i) => s + num(i.cant) * num(i.p.factor_conversion), 0);
+  const destinos = new Map(), tipos = new Set();
+  items.forEach(i => {
+    const k = `${i.p.emp_transformadora || "---"}|${i.p.nit_transformador || "---"}`;
+    const d = destinos.get(k) || { emp: i.p.emp_transformadora || "---", nit: i.p.nit_transformador || "---", ubi: i.p.ubi_transformador || "---", mat: new Set() };
+    d.mat.add(`✔ ${i.nom}: transformado en ${i.p.producto_final || "Transformación"}`); destinos.set(k, d);
+    tipos.add(i.p.tipo_aprovechamiento || "Reciclaje");
+  });
+  const emp = c.nombre || "COOMETAL";
+  return `<h2 class="c">CERTIFICADO DE DESTINACIÓN FINAL DE RESIDUOS</h2>
+  <p class="c"><b>${esc(emp)} · ${esc(c.nit || "")}</b><br>Empresa Prestadora de Servicios (ESP) – Registro RUPS<br>${esc(c.ciudad || "Cúcuta, Norte de Santander")}</p>
+  <p><b>CERTIFICADO No. ${f.consecutivo}</b><br>Fecha de emisión: ${esc(f.fecha)}</p>
+  <h3>1. Datos del generador del residuo</h3><p>Razón social: ${esc(t.nombre || f.tercero_id)}<br>NIT: ${esc(f.tercero_id)}</p>
+  <h3>2. Datos del gestor ambiental</h3><p>Empresa: ${esc(emp)}<br>NIT: ${esc(c.nit || "")}<br>Registro: RUPS 150082 – Empresa Prestadora de Servicios (ESP)<br>Dirección: Avenida 4A #7N -172, Zona Industrial, Cúcuta</p>
+  <h3>3. Descripción del residuo</h3><table><tr><th>Tipo de residuo</th><th>Clasificación</th><th class="r">Cantidad (kg)</th><th>Estado</th></tr>
+  ${items.map(i => `<tr><td>${esc(i.nom)}</td><td>${esc(i.p.clasificacion || "---")}</td><td class="r">${fmtK(i.cant)}</td><td>${esc(i.p.estado_residuo || "---")}</td></tr>`).join("")}</table>
+  <h3>4. Proceso realizado por ${esc(emp)}</h3><p>Se certifica que los residuos descritos fueron gestionados mediante: ✔ Recolección en fuente ✔ Transporte autorizado ✔ Clasificación y separación ✔ Embalaje y almacenamiento ✔ Comercialización para aprovechamiento. De conformidad con la normatividad ambiental vigente en Colombia.</p>
+  <h3>5. Destino final del material (trazabilidad)</h3>${[...destinos.values()].map(d => `<p><b>Empresa transformadora:</b> ${esc(d.emp)}<br><b>NIT:</b> ${esc(d.nit)}<br><b>Ubicación:</b> ${esc(d.ubi)}<br>${[...d.mat].map(esc).join("<br>")}</p>`).join("")}
+  <h3>6. Tipo de aprovechamiento</h3><p>${[...tipos].map(x => "✔ " + esc(x)).join("<br>")}</p>
+  <h3>7. Impacto ambiental positivo</h3><p>Cantidad total aprovechada: ${fmtK(totalKg)} kg<br>CO2 evitado estimado: ${fmtK(co2)} kg</p>
+  <h3>8. Declaración</h3><p>${esc(emp)} certifica que los residuos descritos fueron gestionados conforme al Decreto 1077 de 2015 y normativas ambientales.</p>
+  <div style="margin-top:70px;width:260px;border-top:1px solid #000;padding-top:4px"><b>${esc(c.representante || "Jorge Peña")}</b><br>${esc(c.cargo_representante || "Coordinador de Despachos")}</div>`;
+}
+
+/* =====================================================================
+   CONFIGURACIÓN, IMPORTACIÓN Y RESPALDO
+   ===================================================================== */
+async function verConfig(sinClave = false) {
+  if (!sinClave && !await pedirClave()) return;
+  const c = cfg();
+  const v = vista("Configuración", [{ t: "Cerrar sesión", tipo: "peligro", on: async () => { if (await confirmar("¿Cerrar sesión en este equipo?")) { await signOut(auth); location.reload(); } } }]);
+  const C = (k, d = "") => entrada({ value: c[k] ?? d, style: "width:100%" });
+  const f = { nombre: C("nombre"), nit: C("nit"), telefono: C("telefono"), ciudad: C("ciudad"), representante: C("representante", "Jorge Peña"), cargo_representante: C("cargo_representante", "Coordinador de Despachos") };
+  v.append(el("div", { class: "caja" }, el("h3", { text: "Datos de la empresa" }),
+    el("div", { class: "fila" }, campo("Nombre", f.nombre, "ancho"), campo("NIT", f.nit, "ancho")),
+    el("div", { class: "fila" }, campo("Teléfono", f.telefono, "ancho"), campo("Ciudad / dirección", f.ciudad, "ancho")),
+    el("div", { class: "fila" }, campo("Firma de certificados", f.representante, "ancho"), campo("Cargo", f.cargo_representante, "ancho")),
+    boton({ t: "Guardar datos", tipo: "pri", on: () => { const tx = new Tx(); tx.upd("config", "empresa", Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value.trim()]))); tx.commit(); pintarMenu(); aviso("Datos guardados."); } }),
+    " ", boton({ t: "Cambiar clave de administrador", on: cambiarClave })));
+
+  const tEmp = tabla({ filas: empresas().map(n => ({ n })), buscar: false, cols: [{ t: "Empresa", k: "n" }] });
+  v.append(el("div", { class: "caja" }, el("h3", { text: "Empresas" }), tEmp.el, el("div", { class: "fila", style: "margin-top:10px" },
+    boton({ t: "Agregar empresa", on: async () => { const n = (await pedirTexto("Nueva empresa", "Nombre"))?.trim().toUpperCase(); if (!n) return;
+      const tx = new Tx(); tx.set("empresas", idSeguro(n), { nombre: n }); tx.commit(); verConfigSinClave(); } }))));
+
+  const conteo = COLS.map(k => `${k}: ${DB[k].size}`).join(" · ");
+  v.append(el("div", { class: "caja" }, el("h3", { text: "Datos y sincronización" }),
+    el("p", { class: "nota", text: `Registros en este equipo: ${conteo}` }),
+    el("p", { class: "nota", text: "Sin internet, los cambios se guardan en este equipo y se suben solos al volver la conexión. No borre los datos del navegador mientras haya cambios pendientes." }),
+    el("div", { class: "fila" },
+      boton({ t: "Importar base de datos del programa de escritorio (.db)", tipo: "pri", on: importarSQLite }),
+      boton({ t: "Descargar respaldo completo (.json)", on: respaldo }))));
+}
+const verConfigSinClave = () => verConfig(true);
+async function cambiarClave() {
+  const n = await pedirTexto("Nueva clave", "Escriba la nueva clave (mínimo 4 caracteres)", "", "password");
+  if (!n) return; if (n.length < 4) return aviso("La clave debe tener al menos 4 caracteres.", "alerta");
+  if (await pedirTexto("Confirmar", "Repita la nueva clave", "", "password") !== n) return aviso("Las claves no coinciden.", "error");
+  const tx = new Tx(); tx.upd("config", "empresa", { clave_admin: await sha256(n) }); tx.commit(); aviso("Clave actualizada.");
+}
+function respaldo() {
+  const datos = Object.fromEntries(COLS.map(c => [c, lista(c).map(({ _u, ...r }) => r)]));
+  descargar(`respaldo_pos_${hoy()}.json`, JSON.stringify(datos), "application/json");
+}
+
+async function cargarSqlJs() {
+  const base = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.2/";
+  if (!window.initSqlJs) await new Promise((ok, mal) => {
+    const s = el("script", { src: base + "sql-wasm.js" });
+    s.onload = ok; s.onerror = () => mal(new Error("No se pudo descargar el lector de bases de datos. Revise la conexión a internet."));
+    document.head.append(s);
+  });
+  return window.initSqlJs({ locateFile: f => base + f });
+}
+function leerSQLite(SQL, bytes) {
+  const db = new SQL.Database(bytes);
+  const filas = sql => { try { const st = db.prepare(sql), out = []; while (st.step()) out.push(st.getAsObject()); st.free(); return out; } catch { return []; } };
+  const S = v => v === null || v === undefined ? "" : String(v);
+  const docs = [];
+  const prods = filas("SELECT * FROM productos");
+  const codNom = new Map(prods.map(p => [normalizar(S(p.nombre).trim()), S(p.codigo)]));
+  const codDe = n => codNom.get(normalizar(S(n).trim())) || null;
+  const cfgE = filas("SELECT * FROM config_empresa WHERE id=1")[0];
+  if (cfgE) docs.push(["config", "empresa", { nombre: S(cfgE.nombre), nit: S(cfgE.nit), telefono: S(cfgE.telefono), ciudad: S(cfgE.ciudad),
+    representante: S(cfgE.representante), cargo_representante: S(cfgE.cargo_representante), clave_admin: S(cfgE.clave_admin) || null }]);
+  filas("SELECT nombre FROM empresas").forEach(e => docs.push(["empresas", idSeguro(e.nombre), { nombre: S(e.nombre) }]));
+  filas("SELECT * FROM grupos_contables").forEach(g => docs.push(["grupos", idSeguro(g.nombre), { nombre: S(g.nombre), codigo: S(g.codigo) }]));
+  prods.forEach(p => docs.push(["productos", idSeguro(p.codigo), { ...p, codigo: S(p.codigo), nombre: S(p.nombre) }]));
+  filas("SELECT * FROM terceros").forEach(t => docs.push(["terceros", idSeguro(t.id), { id: S(t.id).trim(), nombre: S(t.nombre), telefono: S(t.telefono),
+    direccion: S(t.direccion), saldo_prestamo: num(t.saldo_prestamo), es_mayorista: num(t.es_mayorista) }]));
+  filas("SELECT * FROM vehiculos").forEach(x => docs.push(["vehiculos", idSeguro(x.placa), { placa: S(x.placa), marca: S(x.marca), tercero_id: S(x.tercero_id) }]));
+  filas("SELECT * FROM lotes_peps WHERE cantidad_actual != 0").forEach(l => docs.push(["lotes", "imp_L_" + l.id, { codigo_prod: S(l.codigo_prod),
+    cantidad_inicial: num(l.cantidad_inicial), cantidad_actual: num(l.cantidad_actual), costo_compra: num(l.costo_compra), fecha_ingreso: S(l.fecha_ingreso) }]));
+  const det = new Map();
+  filas("SELECT * FROM detalle_factura").forEach(d => { const k = d.id_factura; if (!det.has(k)) det.set(k, []);
+    det.get(k).push({ cod: codDe(d.producto_nom), nom: S(d.producto_nom), cant: num(d.cantidad), pre: num(d.precio_unitario), sub: num(d.subtotal), imp: num(d.impuesto_valor), rem: num(d.de_remision) === 1 }); });
+  filas("SELECT * FROM facturas").forEach(f => docs.push(["facturas", "imp_F_" + f.id, { tipo: S(f.tipo), fecha: S(f.fecha), tercero_id: S(f.tercero_id).trim(),
+    total: num(f.total), metodo_pago: S(f.metodo_pago), saldo: num(f.saldo), consecutivo: num(f.consecutivo) || num(f.id), observaciones: S(f.observaciones),
+    impuesto_total: num(f.impuesto_total), numero_interno: S(f.numero_interno), empresa: S(f.empresa) || "ARMI",
+    id_remision: f.id_remision ? "imp_R_" + f.id_remision : null, items: det.get(f.id) || [] }]));
+  filas("SELECT * FROM pagos").forEach(p => docs.push(["pagos", "imp_P_" + p.id, { tipo: S(p.tipo), id_factura: S(p.id_factura), fecha: S(p.fecha),
+    tercero_id: S(p.tercero_id).trim(), valor: num(p.valor), empresa: S(p.empresa), observacion: S(p.observacion), grupo_contable: S(p.grupo_contable),
+    consecutivo: num(p.consecutivo) || num(p.id), forma_pago: S(p.forma_pago), valor_caja: num(p.valor_caja), valor_bancos: num(p.valor_bancos), valor_cruce: num(p.valor_cruce) }]));
+  filas("SELECT * FROM bascula").forEach(b => docs.push(["bascula", "imp_B_" + b.id, { consecutivo: num(b.consecutivo), fecha: S(b.fecha), placa: S(b.placa),
+    tercero_id: S(b.tercero_id), proveedor_id: S(b.proveedor_id), producto_cod: S(b.producto_cod), peso_lleno: num(b.peso_lleno), peso_vacio: num(b.peso_vacio),
+    peso_neto: num(b.peso_neto), observaciones: S(b.observaciones), estado: S(b.estado) }]));
+  const detR = new Map();
+  filas("SELECT * FROM detalle_remision").forEach(d => { if (!detR.has(d.id_remision)) detR.set(d.id_remision, []);
+    detR.get(d.id_remision).push({ cod: codDe(d.producto_nom), nom: S(d.producto_nom), cant: num(d.cantidad) }); });
+  filas("SELECT * FROM remisiones").forEach(r => docs.push(["remisiones", "imp_R_" + r.id, { consecutivo: num(r.consecutivo), fecha: S(r.fecha),
+    id_bascula: r.id_bascula ? "imp_B_" + r.id_bascula : null, cliente_id: S(r.cliente_id), conductor_id: S(r.conductor_id), producto_nom: S(r.producto_nom),
+    cantidad: num(r.cantidad), observaciones: S(r.observaciones), estado: S(r.estado), placa: S(r.placa), anticipo: num(r.anticipo), empresa: S(r.empresa),
+    items: detR.get(r.id) || [] }]));
+  filas("SELECT * FROM documentos_por_pagar").forEach(d => docs.push(["docs_pp", "imp_D_" + d.id, { consecutivo: num(d.consecutivo), fecha: S(d.fecha),
+    tercero_id: S(d.tercero_id), concepto: S(d.concepto), monto_total: num(d.monto_total), saldo: num(d.saldo), estado: S(d.estado), empresa: S(d.empresa) }]));
+  filas("SELECT * FROM cuentas_por_cobrar").forEach(c => docs.push(["cxc", "imp_C_" + c.id, { num: num(c.id), fecha: S(c.fecha), cliente: S(c.cliente),
+    concepto: S(c.concepto), empresa: S(c.empresa), valor_total: num(c.valor_total), saldo_pendiente: num(c.saldo_pendiente), estado: S(c.estado) }]));
+  filas("SELECT * FROM arqueos_caja").forEach(a => docs.push(["arqueos", "imp_A_" + a.id, { num: num(a.id), fecha: S(a.fecha), saldo_sistema: num(a.saldo_sistema),
+    saldo_fisico: num(a.saldo_fisico), diferencia: num(a.diferencia), detalles: S(a.detalles), usuario: S(a.usuario) }]));
+  db.close();
+  return docs;
+}
+function importarSQLite() {
+  const input = el("input", { type: "file", accept: ".db,.sqlite,.sqlite3" });
+  input.onchange = async () => {
+    const file = input.files[0]; if (!file) return;
+    if (!navigator.onLine) return aviso("La importación necesita internet.", "error");
+    let docs;
+    try {
+      aviso("Leyendo la base de datos…");
+      const SQL = await cargarSqlJs();
+      docs = leerSQLite(SQL, new Uint8Array(await file.arrayBuffer()));
+    } catch (e) { return aviso("No se pudo leer el archivo: " + e.message, "error"); }
+    const resumen = COLS.map(c => [c, docs.filter(d => d[0] === c).length]).filter(x => x[1]);
+    const ok = await confirmar(`Se subirán ${docs.length.toLocaleString("es-CO")} registros a Firebase:\n` + resumen.map(([c, n]) => `• ${c}: ${n.toLocaleString("es-CO")}`).join("\n") +
+      `\n\nLos registros importados antes con el mismo origen se reemplazan; lo creado en el programa web se conserva.` +
+      `\nEl plan gratis de Firebase permite unas 20.000 escrituras al día.\n\n¿Importar ahora?`, "Importar");
+    if (!ok) return;
+    const barra = el("i"), txt = el("p", { class: "nota", text: "Subiendo…" });
+    const m = modal("Importando a Firebase", el("div", {}, txt, el("div", { class: "barra-prog" }, barra), el("p", { class: "nota", text: "No cierre esta ventana hasta que termine." })));
+    try {
+      for (let i = 0; i < docs.length; i += 450) {
+        const b = writeBatch(fs);
+        for (const [c, id, d] of docs.slice(i, i + 450)) {
+          const data = limpiar(d);
+          b.set(doc(fs, c, String(id)), { ...data, _u: serverTimestamp() });
+          DB[c].set(String(id), { ...data, _id: String(id) });
+        }
+        await b.commit();
+        const hechos = Math.min(i + 450, docs.length);
+        barra.style.width = (hechos / docs.length * 100) + "%";
+        txt.textContent = `Subidos ${hechos.toLocaleString("es-CO")} de ${docs.length.toLocaleString("es-CO")}…`;
+      }
+      m.cerrar(); aviso("Importación terminada."); pintarMenu(); ir("Inicio", verInicio);
+    } catch (e) { m.cerrar(); aviso("La importación se detuvo: " + e.message + ". Puede volver a intentarlo; no se duplica nada.", "error"); }
+  };
+  input.click();
+}
+
+/* =====================================================================
+   ARRANQUE
+   ===================================================================== */
+function mostrar(p) {
+  for (const id of ["pantalla-config", "pantalla-login", "pantalla-carga", "app"]) $("#" + id).hidden = true;
+  $({ config: "#pantalla-config", login: "#pantalla-login", carga: "#pantalla-carga", app: "#app" }[p]).hidden = false;
+}
+function parsearConfig(txt) {
+  const m = String(txt).match(/\{[^{}]*apiKey[^{}]*\}/);
+  if (!m) throw new Error("No se encontró la configuración { … }.");
+  const s = m[0].replace(/\/\/.*$/gm, "").replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":').replace(/'/g, '"').replace(/,\s*}/g, "}");
+  const o = JSON.parse(s);
+  if (!o.apiKey || !o.projectId) throw new Error("Faltan apiKey o projectId.");
+  return o;
+}
+function leerConfig() {
+  if (FIREBASE_CONFIG) return FIREBASE_CONFIG;
+  try { return JSON.parse(localStorage.getItem("fbConfig") || "null"); } catch { return null; }
+}
+$("#form-config").addEventListener("submit", e => {
+  e.preventDefault();
+  try { localStorage.setItem("fbConfig", JSON.stringify(parsearConfig($("#txt-config").value))); location.reload(); }
+  catch (err) { aviso("Configuración no válida: " + err.message, "error"); }
+});
+$("#btn-reconfig").addEventListener("click", () => {
+  if (FIREBASE_CONFIG) return aviso("La configuración está fija dentro del archivo index.html.", "alerta");
+  localStorage.removeItem("fbConfig"); location.reload();
+});
+$("#form-login").addEventListener("submit", async e => {
+  e.preventDefault();
+  const err = $("#login-error"); err.hidden = true;
+  try { await signInWithEmailAndPassword(auth, $("#login-correo").value.trim(), $("#login-clave").value); }
+  catch (x) {
+    err.hidden = false;
+    err.textContent = !navigator.onLine ? "Para entrar la primera vez en este equipo se necesita internet."
+      : /invalid|wrong|user-not-found/i.test(x.code || x.message) ? "Correo o contraseña incorrectos." : "No se pudo iniciar sesión: " + x.message;
+  }
+});
+$("#btn-menu").addEventListener("click", () => $("#menu").classList.toggle("abierto"));
+$("#refrescar").addEventListener("click", () => { hayCambiosRemotos = false; $("#refrescar").hidden = true; recargarVista(); });
+
+function iniciar() {
+  const conf = leerConfig();
+  if (!conf) return mostrar("config");
+  const app = initializeApp(conf);
+  auth = getAuth(app);
+  fs = initializeFirestore(app, {
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: CACHE_SIZE_UNLIMITED }),
+    ignoreUndefinedProperties: true });
+  let listo = false;
+  onAuthStateChanged(auth, async u => {
+    if (!u) return mostrar("login");
+    if (listo) return;
+    listo = true;
+    mostrar("carga");
+    await cargarDatos((t, p) => { $("#carga-texto").textContent = t; $("#carga-barra").style.width = p + "%"; });
+    mostrar("app"); pintarMenu(); ir("Inicio", verInicio); pintarSync();
+  });
+}
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
+iniciar();
+</script>
+</body>
+</html>
