@@ -2111,7 +2111,7 @@ function certificadoHTML(f) {
   <h3>6. Tipo de aprovechamiento</h3><p>${[...tipos].map(x => "✔ " + esc(x)).join("<br>")}</p>
   <h3>7. Impacto ambiental positivo</h3><p>Cantidad total aprovechada: ${fmtK(totalKg)} kg<br>CO2 evitado estimado: ${fmtK(co2)} kg</p>
   <h3>8. Declaración</h3><p>${esc(emp)} certifica que los residuos descritos fueron gestionados conforme al Decreto 1077 de 2015 y normativas ambientales.</p>
-  <div style="margin-top:70px;width:260px;border-top:1px solid #000;padding-top:4px"><b>${esc(c.representante || "Jorge Peña")}</b><br>${esc(c.cargo_representante || "Coordinador de Despachos")}</div>`;
+  <div style="margin-top:70px;width:260px;border-top:1px solid #000;padding-top:4px"><b>${esc(c.representante || "CARLOS SAYAGO")}</b><br>${esc(c.cargo_representante || "Coordinador de Despachos")}</div>`;
 }
 
 /* =====================================================================
@@ -2122,7 +2122,7 @@ async function verConfig(sinClave = false) {
   const c = cfg();
   const v = vista("Configuración", [{ t: "Cerrar sesión", tipo: "peligro", on: async () => { if (await confirmar("¿Cerrar sesión en este equipo?")) { await signOut(auth); location.reload(); } } }]);
   const C = (k, d = "") => entrada({ value: c[k] ?? d, style: "width:100%" });
-  const f = { nombre: C("nombre"), nit: C("nit"), telefono: C("telefono"), ciudad: C("ciudad"), representante: C("representante", "Jorge Peña"), cargo_representante: C("cargo_representante", "Coordinador de Despachos") };
+  const f = { nombre: C("nombre"), nit: C("nit"), telefono: C("telefono"), ciudad: C("ciudad"), representante: C("representante", "CARLOS SAYAGO"), cargo_representante: C("cargo_representante", "Coordinador de Despachos") };
   v.append(el("div", { class: "caja" }, el("h3", { text: "Datos de la empresa" }),
     el("div", { class: "fila" }, campo("Nombre", f.nombre, "ancho"), campo("NIT", f.nit, "ancho")),
     el("div", { class: "fila" }, campo("Teléfono", f.telefono, "ancho"), campo("Ciudad / dirección", f.ciudad, "ancho")),
