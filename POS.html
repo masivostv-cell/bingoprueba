@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1b211f">
 <title>Sistema POS</title>
-<link rel="manifest" href="manifest.json">
-<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20512%20512%22%3E%3Crect%20width%3D%22512%22%20height%3D%22512%22%20rx%3D%2296%22%20fill%3D%22%231b211f%22/%3E%3Cpath%20d%3D%22M256%2092l58%20100h-38v70h-40v-70h-38z%22%20fill%3D%22%23c9a56b%22/%3E%3Cpath%20d%3D%22M128%20330l58-100%2019%2033-33%2057%2061%200v46h-116z%22%20fill%3D%22%234caf7a%22/%3E%3Cpath%20d%3D%22M384%20330l-58-100-19%2033%2033%2057-61%200v46h116z%22%20fill%3D%22%23c9a56b%22/%3E%3Crect%20x%3D%22116%22%20y%3D%22400%22%20width%3D%22280%22%20height%3D%2222%22%20rx%3D%2211%22%20fill%3D%22%23e8ece6%22/%3E%3C/svg%3E" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
@@ -220,7 +219,7 @@ import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, doc, getDocsFromCache, onSnapshot, query, where, writeBatch, serverTimestamp, increment,
-  waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+  waitForPendingWrites, getCountFromServer, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* =====================================================================
    CONFIGURACIÓN
@@ -298,6 +297,7 @@ const obt = (c, id) => (id === undefined || id === null) ? undefined : DB[c].get
 let fs = null, auth = null;
 const INC = n => ({ __inc: n });
 let pendientes = 0, sincronizadoInicial = false;
+const propios = new Set();   // documentos guardados desde este equipo, aún no confirmados por la nube
 
 function limpiar(o) {
   const r = {};
@@ -343,6 +343,7 @@ class Tx {
           b.set(ref, d, { merge: true });
         }
       }
+      for (const op of ops.slice(i, i + 450)) propios.add(`${op.c}/${op.id}`);
       pendientes++; pintarSync();
       b.commit().then(() => { pendientes--; pintarSync(); })
         .catch(e => { pendientes--; pintarSync(); aviso("Firebase rechazó un cambio: " + e.message, "error"); });
@@ -356,6 +357,7 @@ function pintarSync() {
   if (!navigator.onLine) { s.className = "off"; s.textContent = pendientes ? `Sin internet · ${pendientes} cambio(s) guardados en este equipo` : "Sin internet · trabajando en este equipo"; }
   else if (pendientes || !sincronizadoInicial) { s.className = "pend"; s.textContent = "Sincronizando…"; }
   else { s.className = "ok"; s.textContent = "En línea · todo guardado"; }
+  s.title = `Lecturas de Firebase hoy en este equipo: ${lecturasHoy().toLocaleString("es-CO")}`;
 }
 addEventListener("online", () => { pintarSync(); vigilarPendientes(); });
 addEventListener("offline", pintarSync);
@@ -372,42 +374,109 @@ function marcarCambiosRemotos() {
   $("#refrescar").hidden = false;
 }
 
+/* =====================================================================
+   SINCRONIZACIÓN CON MÍNIMO DE LECTURAS
+   - Al abrir: lee la copia del equipo (gratis) y pide a la nube SOLO lo
+     que cambió desde la última vez.
+   - Si la pestaña queda oculta más de 15 minutos o se va el internet, deja
+     de escuchar. Al volver, pide solo lo nuevo (sin esto, Firebase vuelve
+     a leer todo lo del día después de 30 minutos desconectado).
+   - Una descarga completa (equipo o navegador nuevo) se avisa antes.
+   ===================================================================== */
+let proyecto = "pos";
+const claveLecturas = () => `lecturas_${proyecto}_${hoy()}`;
+const lecturasHoy = () => num(localStorage.getItem(claveLecturas()));
+function sumarLecturas(n) {
+  if (!n) return;
+  localStorage.setItem(claveLecturas(), String(lecturasHoy() + n));
+  pintarSync();
+}
+const maxU = {}, subs = {};
+let pausaTimer = null, cargaInicial = true;
+function registrarU(c, data) {
+  if (data._u && data._u.toMillis && (!maxU[c] || data._u.toMillis() > maxU[c].toMillis())) maxU[c] = data._u;
+}
+function escuchar(c) {
+  if (subs[c]) return Promise.resolve();
+  return new Promise(resolver => {
+    let primera = true;
+    // Colección vacía en este equipo: usa la fecha más reciente de las demás (lo anterior ya se sabe que no existe).
+    const desde = maxU[c] || Object.values(maxU).reduce((a, b) => (!a || b.toMillis() > a.toMillis()) ? b : a, null);
+    const q = desde ? query(collection(fs, c), where("_u", ">", desde)) : collection(fs, c);
+    subs[c] = onSnapshot(q, snap => {
+      let remoto = false, cobradas = 0;
+      snap.docChanges().forEach(ch => {
+        if (ch.type === "removed") return;
+        const data = ch.doc.data(), clave = `${c}/${ch.doc.id}`;
+        registrarU(c, data);
+        if (data._del) DB[c].delete(ch.doc.id); else DB[c].set(ch.doc.id, { ...data, _id: ch.doc.id });
+        if (ch.doc.metadata.hasPendingWrites) return;
+        cobradas++;
+        if (propios.has(clave)) propios.delete(clave);   // confirmación de un guardado propio
+        else remoto = true;
+      });
+      if (!snap.metadata.fromCache) sumarLecturas(Math.max(primera ? 1 : 0, cobradas));   // Firebase cobra mínimo 1 por consulta
+      if (primera) { primera = false; resolver(); if (!cargaInicial && remoto) marcarCambiosRemotos(); }
+      else if (remoto) marcarCambiosRemotos();
+    }, err => { console.warn(c, err); delete subs[c]; if (primera) { primera = false; resolver(); } });
+  });
+}
+const escucharTodo = () => Promise.all(COLS.map(escuchar));
+function pausarEscucha() {
+  for (const c of Object.keys(subs)) { try { subs[c](); } catch (e) {} delete subs[c]; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!fs || cargaInicial) return;
+  if (document.hidden) pausaTimer = setTimeout(pausarEscucha, 15 * 60 * 1000);
+  else { clearTimeout(pausaTimer); if (navigator.onLine) escucharTodo(); }
+});
+addEventListener("offline", () => { if (fs && !cargaInicial) pausarEscucha(); });
+addEventListener("online", () => { if (fs && !cargaInicial && !document.hidden) escucharTodo(); });
+
+async function confirmarDescargaCompleta(progreso) {
+  if (!navigator.onLine) return true;
+  progreso("Este equipo no tiene copia de los datos. Contando registros en la nube…", 55);
+  let total = 0;
+  try {
+    for (const c of COLS) total += (await getCountFromServer(collection(fs, c))).data().count;
+    sumarLecturas(COLS.length + Math.floor(total / 1000));   // contar cuesta 1 lectura por cada 1.000 registros
+  } catch (e) { return true; }
+  if (total < 500) return true;
+  const antes = localStorage.getItem(`descargado_${proyecto}`);
+  return confirmar(
+    `Este navegador no tiene copia de los datos y debe descargarlos: ${total.toLocaleString("es-CO")} registros ` +
+    `(${total.toLocaleString("es-CO")} lecturas de Firebase; el plan gratis permite 50.000 al día).\n\n` +
+    (antes ? `⚠️ Este navegador ya los había descargado el ${antes}. La copia se borró (¿modo incógnito o se borraron los datos del navegador?).\n\n` : "") +
+    "Esto pasa una sola vez por equipo y navegador. No use modo incógnito.\n¿Descargar ahora?", "Descargar");
+}
+
 async function cargarDatos(progreso) {
-  /* 1. Lee la copia guardada en este equipo (no cuesta lecturas en Firebase). */
-  const maxU = {};
-  let i = 0;
+  /* 1. Copia guardada en este equipo: no cuesta lecturas. */
+  let enCache = 0, i = 0;
   for (const c of COLS) {
     progreso(`Leyendo ${c} desde este equipo…`, (++i / COLS.length) * 50);
     try {
       const snap = await getDocsFromCache(collection(fs, c));
       snap.forEach(d => {
         const data = d.data();
-        if (data._u && (!maxU[c] || data._u.toMillis() > maxU[c].toMillis())) maxU[c] = data._u;
+        enCache++;
+        registrarU(c, data);
         if (data._del) DB[c].delete(d.id); else DB[c].set(d.id, { ...data, _id: d.id });
       });
     } catch (e) { /* sin copia local todavía */ }
   }
-  /* 2. Escucha solo lo que cambió desde la última vez (ahorra lecturas). */
-  const primeras = COLS.map(c => new Promise(resolver => {
-    let primera = true;
-    const q = maxU[c] ? query(collection(fs, c), where("_u", ">", maxU[c])) : collection(fs, c);
-    onSnapshot(q, snap => {
-      let remoto = false;
-      snap.docChanges().forEach(ch => {
-        if (ch.type === "removed") return;
-        const data = ch.doc.data();
-        if (data._del) DB[c].delete(ch.doc.id); else DB[c].set(ch.doc.id, { ...data, _id: ch.doc.id });
-        if (!ch.doc.metadata.hasPendingWrites) remoto = true;
-      });
-      if (primera) { primera = false; resolver(); }
-      else if (remoto) marcarCambiosRemotos();
-    }, err => { console.warn(c, err); if (primera) { primera = false; resolver(); } });
-  }));
-  progreso("Buscando cambios en la nube…", 60);
-  // Sin internet no esperamos a la nube: se trabaja con la copia local.
-  await Promise.race([Promise.all(primeras), new Promise(r => setTimeout(r, navigator.onLine ? 20000 : 1500))]);
+  if (!enCache && !await confirmarDescargaCompleta(progreso)) {
+    progreso("Descarga cancelada. Para usar el programa en este navegador, recargue la página y acepte la descarga.", 0);
+    return false;
+  }
+  /* 2. Solo lo que cambió desde la última vez. */
+  progreso(enCache ? "Buscando cambios en la nube…" : "Descargando los datos por primera vez en este navegador…", 60);
+  await Promise.race([escucharTodo(), new Promise(r => setTimeout(r, navigator.onLine ? (enCache ? 20000 : 180000) : 1500))]);
+  if (!enCache && navigator.onLine) localStorage.setItem(`descargado_${proyecto}`, hoy());
+  cargaInicial = false;
   progreso("Listo", 100);
   vigilarPendientes();
+  return true;
 }
 
 /* =====================================================================
@@ -595,6 +664,62 @@ function imprimir(cuerpoHtml, formato = "carta") {
 function descargar(nombre, contenido, tipo = "text/csv;charset=utf-8") {
   const a = el("a", { href: URL.createObjectURL(new Blob([contenido], { type: tipo })), download: nombre });
   document.body.append(a); a.click(); a.remove();
+}
+async function cargarXLSX() {
+  if (!window.XLSX) await new Promise((ok, mal) => {
+    const s = el("script", { src: "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" });
+    s.onload = ok; s.onerror = () => mal(new Error("sin conexión")); document.head.append(s);
+  });
+  return window.XLSX;
+}
+/* Descarga un Excel (.xlsx) con filtros en los encabezados. Sin internet (y sin la librería guardada) descarga CSV. */
+async function exportarExcel(nombre, encabezados, filas, hoja = "Datos") {
+  if (!filas.length) return aviso("No hay datos para exportar con esos filtros.", "alerta");
+  try {
+    const X = await cargarXLSX();
+    const ws = X.utils.aoa_to_sheet([encabezados, ...filas]);
+    ws["!cols"] = encabezados.map((h, i) => ({ wch: Math.min(45, Math.max(String(h).length, ...filas.slice(0, 300).map(f => String(f[i] ?? "").length)) + 2) }));
+    ws["!autofilter"] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: filas.length, c: encabezados.length - 1 } }) };
+    const wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, ws, hoja.slice(0, 31));
+    X.writeFile(wb, nombre + ".xlsx");
+    aviso(`Excel descargado: ${nombre}.xlsx (${filas.length.toLocaleString("es-CO")} filas)`);
+  } catch (e) {
+    exportarCSV(nombre + ".csv", encabezados, filas);
+    aviso("Sin conexión para generar el Excel: se descargó en CSV, que también abre en Excel.", "alerta");
+  }
+}
+const fechaISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const enRango = (fecha, desde, hasta) => { const f = String(fecha || ""); return f >= desde && f <= hasta + " 23:59:59"; };
+/* Ventana de exportación por rango de fechas.
+   tipos: [[id, etiqueta]]   generar(desde, hasta, tipo) => [nombreArchivo, encabezados, filas] */
+function ventanaExportar(titulo, tipos, generar) {
+  const d = entrada({ type: "date", value: inicioMes() }), h = entrada({ type: "date", value: hoy() });
+  let tipo = tipos[0][0];
+  const rango = (a, b) => { d.value = a; h.value = b; };
+  const ahoraD = new Date();
+  const rapidas = el("div", { class: "fila" },
+    boton({ t: "Hoy", on: () => rango(hoy(), hoy()) }),
+    boton({ t: "Este mes", on: () => rango(inicioMes(), hoy()) }),
+    boton({ t: "Mes pasado", on: () => rango(fechaISO(new Date(ahoraD.getFullYear(), ahoraD.getMonth() - 1, 1)), fechaISO(new Date(ahoraD.getFullYear(), ahoraD.getMonth(), 0))) }),
+    boton({ t: "Este año", on: () => rango(`${ahoraD.getFullYear()}-01-01`, hoy()) }),
+    boton({ t: "Todo", on: () => rango("2000-01-01", hoy()) }));
+  const radios = tipos.length > 1 ? el("div", { style: "display:grid;gap:8px" }, tipos.map(([id, etiqueta], i) => {
+    const r = el("input", { type: "radio", name: "tipo-exportar", value: id });
+    if (i === 0) r.checked = true;
+    r.onchange = () => { tipo = id; };
+    return el("label", { style: "display:flex;gap:8px;align-items:center" }, r, etiqueta);
+  })) : null;
+  modal(titulo, el("div", {},
+    el("div", { class: "fila" }, campo("Desde", d), campo("Hasta", h)), rapidas,
+    radios ? el("p", { class: "nota", style: "margin:14px 0 8px", text: "Tipo de reporte" }) : null, radios), [
+    { t: "Cancelar", on: c => c() },
+    { t: "Descargar Excel", tipo: "pri", on: async c => {
+      if (!d.value || !h.value || d.value > h.value) return aviso("Revise el rango de fechas.", "alerta");
+      const [nombre, enc, filas] = generar(d.value, h.value, tipo);
+      c();
+      await exportarExcel(`${nombre}_${d.value}_a_${h.value}`, enc, filas);
+    } }]);
 }
 function exportarCSV(nombre, encabezados, filas) {
   const celda = v => { const s = String(v ?? ""); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -1001,8 +1126,11 @@ function verBascula() {
       if (rem) return aviso(`Este pesaje está usado en la remisión #${rem.consecutivo}. Anúlela primero.`, "error");
       if (await pedirClave() && await confirmar(`¿Borrar el pesaje #${s.consecutivo}?`)) { const tx = new Tx(); tx.del("bascula", s._id); tx.commit(); verBascula(); }
     } },
-    { t: "Exportar", on: () => exportarCSV("bascula.csv", ["N°", "Fecha", "Placa", "Conductor", "Proveedor", "Producto", "Lleno", "Vacío", "Neto", "Estado"],
-      t.visibles().map(b => [b.consecutivo, b.fecha, b.placa, nomTercero(b.tercero_id), nomTercero(b.proveedor_id), producto(b.producto_cod)?.nombre || b.producto_cod, b.peso_lleno, b.peso_vacio, b.peso_neto, b.estado])) },
+    { t: "Exportar a Excel", on: () => ventanaExportar("Exportar báscula", [["G", "Todos los pesajes"]], (d, h) => ["Bascula",
+      ["N°", "Fecha", "Placa", "ID conductor", "Conductor", "ID proveedor", "Proveedor", "Código", "Producto", "Peso lleno", "Peso vacío", "Peso neto", "Estado", "Observaciones"],
+      lista("bascula").filter(b => enRango(b.fecha, d, h)).sort((a, b) => num(a.consecutivo) - num(b.consecutivo)).map(b => [num(b.consecutivo), b.fecha, b.placa,
+        b.tercero_id, nomTercero(b.tercero_id), b.proveedor_id, b.proveedor_id ? nomTercero(b.proveedor_id) : "", b.producto_cod,
+        producto(b.producto_cod)?.nombre || "", num(b.peso_lleno), num(b.peso_vacio), num(b.peso_neto), b.estado, b.observaciones || ""])]) },
   ]);
   const filas = lista("bascula").sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
   const t = tabla({ filas, ph: "Buscar placa, conductor, proveedor, producto…", onDbl: r => r.estado === "PENDIENTE" ? formBascula(r) : imprimirTiquete(r), cols: [
@@ -1114,8 +1242,14 @@ function verRemisiones() {
       if (await pedirClave() && await confirmar("El material vuelve al inventario y se reversa el anticipo (si lo hubo).\n¿Anular la remisión?")) {
         anularRemision(s); aviso(`Remisión #${s.consecutivo} anulada.`); verRemisiones();
       } } },
-    { t: "Exportar", on: () => exportarCSV("remisiones.csv", ["N°", "Fecha", "Empresa", "Cliente", "Conductor", "Materiales", "Kg", "Estado"],
-      t.visibles().map(r => [r.consecutivo, r.fecha, r.empresa, nomTercero(r.cliente_id), nomTercero(r.conductor_id), materialesRem(r), r.cantidad, r.estado])) },
+    { t: "Exportar a Excel", on: () => ventanaExportar("Exportar remisiones", [["G", "Lista de remisiones"], ["D", "Detallado por material"]], (d, h, tipo) => {
+      const rs = lista("remisiones").filter(r => enRango(r.fecha, d, h)).sort((a, b) => num(a.consecutivo) - num(b.consecutivo));
+      if (tipo === "D") return ["Remisiones_detalle", ["N°", "Fecha", "Empresa", "Cliente", "Material", "Kg", "Estado"],
+        rs.flatMap(r => (r.items?.length ? r.items : [{ nom: r.producto_nom, cant: r.cantidad }]).map(i => [num(r.consecutivo), r.fecha, r.empresa || "", nomTercero(r.cliente_id), i.nom, num(i.cant), r.estado]))];
+      return ["Remisiones", ["N°", "Fecha", "Empresa", "ID cliente", "Cliente", "Conductor", "Placa", "Materiales", "Kg total", "Anticipo", "Estado", "Observaciones"],
+        rs.map(r => [num(r.consecutivo), r.fecha, r.empresa || "", r.cliente_id, nomTercero(r.cliente_id), r.conductor_id ? nomTercero(r.conductor_id) : "", r.placa || "",
+          materialesRem(r), num(r.cantidad), num(r.anticipo), r.estado, r.observaciones || ""])];
+    }) },
   ]);
   const t = tabla({ filas: lista("remisiones").sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirRemision,
     ph: "Cliente, conductor, material, placa…", extra: r => r.placa, cols: [
@@ -1242,7 +1376,7 @@ function verFacturas(modo, soloCredito = false) {
         borrarFactura(s); aviso("Factura borrada."); verFacturas(modo, soloCredito);
       } } },
     { t: soloCredito ? "Ver todas" : "Solo créditos pendientes", on: () => verFacturas(modo, !soloCredito) },
-    { t: "Exportar", on: () => exportarFacturas(modo, t.visibles()) },
+    { t: "Exportar a Excel", on: () => exportarFacturas(modo) },
   ]);
   const filas = lista("facturas").filter(f => f.tipo === modo && (!soloCredito || num(f.saldo) > 0))
     .sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
@@ -1253,15 +1387,24 @@ function verFacturas(modo, soloCredito = false) {
     { t: "Pago", k: "metodo_pago", a: "c" }, { t: "Observaciones", k: "observaciones" }] });
   v.append(t.el);
 }
-function exportarFacturas(modo, filas) {
-  modal("Exportar " + modo.toLowerCase(), el("p", { text: "Se exportan las facturas que se ven en la lista (use el buscador para filtrar)." }), [
-    { t: "Lista de facturas", on: c => { c(); exportarCSV(`${modo}_facturas.csv`, ["N°", "N° factura", "Fecha", "Empresa", "ID", "Tercero", "Total", "Saldo", "Método", "Obs"],
-      filas.map(f => [f.consecutivo, f.numero_interno, f.fecha, f.empresa, f.tercero_id, nomTercero(f.tercero_id), f.total, f.saldo, f.metodo_pago, f.observaciones])); } },
-    { t: "Detallado por producto", on: c => { c(); exportarCSV(`${modo}_detalle.csv`, ["N°", "Fecha", "Tercero", "Producto", "Cantidad", "Precio", "Subtotal"],
-      filas.flatMap(f => (f.items || []).map(i => [f.consecutivo, f.fecha, nomTercero(f.tercero_id), i.nom, i.cant, i.pre, i.sub]))); } },
-    { t: "Resumen por material", tipo: "pri", on: c => { c(); const m = new Map();
-      filas.forEach(f => (f.items || []).forEach(i => { const x = m.get(i.nom) || [0, 0]; x[0] += num(i.cant); x[1] += num(i.sub); m.set(i.nom, x); }));
-      exportarCSV(`${modo}_resumen.csv`, ["Material", "Cantidad total", "Total dinero"], [...m].map(([k, x]) => [k, x[0], x[1]])); } }]);
+function exportarFacturas(modo) {
+  const nombre = modo === "VENTA" ? "Ventas" : "Compras";
+  ventanaExportar(`Exportar ${nombre.toLowerCase()}`, [
+    ["G", "Lista de facturas (general)"], ["D", "Detallado (por producto en cada factura)"], ["R", "Resumido (total por material)"]], (d, h, tipo) => {
+    const fs_ = lista("facturas").filter(f => f.tipo === modo && enRango(f.fecha, d, h)).sort((a, b) => num(a.consecutivo) - num(b.consecutivo));
+    if (tipo === "D") return [`${nombre}_detallado`, ["N° int", "N° factura", "Fecha", "Empresa", "ID tercero", "Tercero", "Código", "Producto", "Cantidad", "Precio unitario", "Subtotal", "IVA"],
+      fs_.flatMap(f => (f.items || []).map(i => [num(f.consecutivo), f.numero_interno || "", f.fecha, f.empresa || "", f.tercero_id, nomTercero(f.tercero_id),
+        i.cod || codPorNombre(i.nom) || "", i.nom, num(i.cant), num(i.pre), num(i.sub), num(i.imp)]))];
+    if (tipo === "R") {
+      const m = new Map();
+      fs_.forEach(f => (f.items || []).forEach(i => { const x = m.get(i.nom) || { c: 0, v: 0, n: new Set() }; x.c += num(i.cant); x.v += num(i.sub); x.n.add(f._id); m.set(i.nom, x); }));
+      return [`${nombre}_por_material`, ["Material", "Cantidad total", "Total dinero", "Precio promedio", "N° de facturas"],
+        [...m].sort((a, b) => b[1].v - a[1].v).map(([k, x]) => [k, x.c, x.v, x.c ? Math.round(x.v / x.c) : 0, x.n.size])];
+    }
+    return [nombre, ["N° int", "N° factura", "Fecha", "Empresa", "ID tercero", "Tercero", "Subtotal", "IVA", "Total", "Saldo", "Método", "Observaciones"],
+      fs_.map(f => [num(f.consecutivo), f.numero_interno || "", f.fecha, f.empresa || "", f.tercero_id, nomTercero(f.tercero_id),
+        num(f.total) - num(f.impuesto_total), num(f.impuesto_total), num(f.total), num(f.saldo), f.metodo_pago, f.observaciones || ""])];
+  });
 }
 function formFactura(modo, edit = null) {
   const v = vista(edit ? `Editando ${modo.toLowerCase()} #${edit.consecutivo}` : (modo === "VENTA" ? "Nueva venta" : "Nueva compra"),
@@ -1372,7 +1515,7 @@ function verProductos() {
     { t: "Nuevo producto", tipo: "pri", on: () => formProducto(null, "", verProductos) },
     { t: "Editar", on: () => { const s = pedirSel(t); s && formProducto(s, "", verProductos); } },
     { t: "Imprimir lista", on: () => listaPrecios("imprimir") },
-    { t: "Exportar lista", on: () => listaPrecios("csv") },
+    { t: "Exportar lista a Excel", on: () => listaPrecios("csv") },
   ]);
   const t = tabla({ filas: lista("productos").sort((a, b) => String(a.nombre).localeCompare(b.nombre)), ph: "Código, nombre o material…",
     extra: p => `${p.clasificacion || ""} ${p.producto_final || ""}`, onDbl: p => formProducto(p, "", verProductos), cols: [
@@ -1387,7 +1530,7 @@ function listaPrecios(salida) {
     t, tipo: "pri", on: c => {
       c();
       const filas = lista("productos").filter(p => num(p[campoP]) > 0).sort((a, b) => String(a.nombre).localeCompare(b.nombre));
-      if (salida === "csv") return exportarCSV(`Lista_${titulo.replace(/ /g, "_")}.csv`, ["Código", "Producto", "Precio"], filas.map(p => [p.codigo, p.nombre, p[campoP]]));
+      if (salida === "csv") return exportarExcel(`Lista_${titulo.replace(/ /g, "_")}`, ["Código", "Producto", "Precio"], filas.map(p => [p.codigo, p.nombre, num(p[campoP])]));
       imprimir(`<h2 class="c">${esc(nomEmpresa())} · LISTA DE ${titulo}</h2><p class="c">Fecha: ${esc(ahora())}</p>
         <table><tr><th>Código</th><th>Descripción</th><th class="r">Precio</th></tr>${filas.map(p => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.nombre)}</td><td class="r">${fmt(p[campoP])}</td></tr>`).join("")}</table>`);
     } })));
@@ -1532,7 +1675,8 @@ function verInventario() {
     { t: "Cubrir negativos", on: () => trasladoMasivo() },
     { t: "Editar producto", on: () => { const s = pedirSel(t); s && formProducto(producto(s.codigo), "", verInventario); } },
     { t: "Solo negativos", on: () => { soloNeg = !soloNeg; t.setFilas(filas()); } },
-    { t: "Exportar", on: () => exportarCSV("inventario.csv", ["Código", "Nombre", "Cantidad", "Costo promedio", "Valor"], t.visibles().map(r => [r.codigo, r.nombre, r.stock, r.prom, r.valor])) },
+    { t: "Exportar a Excel", on: () => exportarExcel(`Inventario_${hoy()}`, ["Código", "Nombre", "Clasificación", "Cantidad", "Costo promedio", "Valor"],
+      t.visibles().map(r => [r.codigo, r.nombre, r.clasificacion || "", Math.round(r.stock * 10) / 10, Math.round(r.prom), Math.round(r.valor)])) },
   ]);
   const filas = () => {
     const m = new Map();
@@ -1608,8 +1752,19 @@ function verPagos(mod) {
       if (await confirmar(`¿Borrar el ${refPago(mod, s.consecutivo)}?\nSe devuelven los saldos de los documentos que abonó.`)) {
         const tx = new Tx(); revertirPago(tx, s); tx.commit(); aviso("Registro borrado."); verPagos(mod);
       } } },
-    { t: "Exportar", on: () => exportarCSV(`${mod}.csv`, ["N°", "Fecha", "Tercero", "Empresa", "Grupo", "Valor", "Forma", "Detalle", "Ref"],
-      t.visibles().map(p => [p.consecutivo, p.fecha, nomTercero(p.tercero_id), p.empresa, p.grupo_contable, p.valor, p.forma_pago, p.observacion, p.id_factura])) },
+    { t: "Exportar a Excel", on: () => ventanaExportar(`Exportar ${mod === "INGRESOS" ? "ingresos" : "pagos y gastos"}`,
+      [["G", "Lista de registros"], ["R", "Resumen por grupo contable"]], (d, h, tipo) => {
+      const ps = lista("pagos").filter(p => p.tipo === mod && enRango(p.fecha, d, h)).sort((a, b) => num(a.consecutivo) - num(b.consecutivo));
+      const nombre = mod === "INGRESOS" ? "Ingresos" : "Pagos";
+      if (tipo === "R") {
+        const m = new Map();
+        ps.forEach(p => { const k = `${p.empresa}|${p.grupo_contable}`; const x = m.get(k) || [p.empresa, p.grupo_contable, 0, 0]; x[2] += num(p.valor); x[3]++; m.set(k, x); });
+        return [`${nombre}_por_grupo`, ["Empresa", "Grupo contable", "Total", "N° de registros"], [...m.values()].sort((a, b) => b[2] - a[2])];
+      }
+      return [nombre, ["N°", "Fecha", "ID tercero", "Tercero", "Empresa", "Grupo", "Valor", "Forma", "Caja", "Bancos", "Cruce", "Documentos", "Detalle"],
+        ps.map(p => [num(p.consecutivo), p.fecha, p.tercero_id, nomTercero(p.tercero_id), p.empresa, p.grupo_contable, num(p.valor), p.forma_pago,
+          num(p.valor_caja), num(p.valor_bancos), num(p.valor_cruce), p.id_factura || "", p.observacion || ""])];
+    }) },
   ]);
   const t = tabla({ filas: lista("pagos").filter(p => p.tipo === mod).sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirPago,
     ph: "Tercero, empresa, grupo, documento…", extra: p => p.tercero_id, cols: [
@@ -1737,7 +1892,8 @@ function planCuentas(alElegir) {
    CAJA Y ARQUEO
    ===================================================================== */
 function verCaja() {
-  const v = vista("Caja (efectivo)");
+  const v = vista("Caja (efectivo)", [{ t: "Exportar a Excel", on: () => ventanaExportar("Exportar movimientos de caja", [["G", "Movimientos"]], (d, h) =>
+    ["Caja", ["Fecha", "Movimiento", "Detalle", "Entrada", "Salida"], movimientosCaja().filter(m => enRango(m[0], d, h)).reverse().map(m => [m[0], m[1], m[2], m[3], m[4]])]) }]);
   const movs = movimientosCaja();
   const saldo = movs.reduce((s, m) => s + m[3] - m[4], 0);
   v.append(el("div", { class: "caja", style: "text-align:center" }, el("div", { class: "nota", text: "Efectivo disponible en caja" }),
@@ -1854,7 +2010,10 @@ function verContabilidad() {
   const emp = selEmpresas();
   let datos = null;
   const cont = el("div");
-  const v = vista("Contabilidad", [{ t: "Generar", tipo: "pri", on: () => generar() }, { t: "Imprimir reporte", on: () => datos && imprimirConta() }]);
+  const v = vista("Contabilidad", [{ t: "Generar", tipo: "pri", on: () => generar() }, { t: "Imprimir reporte", on: () => datos && imprimirConta() },
+    { t: "Exportar a Excel", on: () => datos && exportarExcel(`Contabilidad_${datos.e}_${datos.fi.slice(0, 10)}_a_${datos.ff.slice(0, 10)}`,
+      ["Fecha", "Documento", "Cuenta", "Nombre cuenta", "Débito", "Crédito", "Detalle"],
+      [...datos.periodo].sort((a, b) => String(a.fecha).localeCompare(b.fecha)).map(a => [a.fecha, a.ref, a.cta, a.nom, a.deb, a.cre, a.det])) }]);
   v.append(el("div", { class: "caja fila" }, campo("Desde", ini), campo("Hasta", fin), campo("Empresa", emp)), cont);
   function generar() {
     const fi = ini.value + " 00:00", ff = fin.value + " 23:59", e = emp.value;
@@ -1976,6 +2135,11 @@ async function verConfig(sinClave = false) {
     boton({ t: "Agregar empresa", on: async () => { const n = (await pedirTexto("Nueva empresa", "Nombre"))?.trim().toUpperCase(); if (!n) return;
       const tx = new Tx(); tx.set("empresas", idSeguro(n), { nombre: n }); tx.commit(); verConfigSinClave(); } }))));
 
+  const ayer = fechaISO(new Date(Date.now() - 864e5));
+  v.append(el("div", { class: "caja" }, el("h3", { text: "Consumo de Firebase en este equipo" }),
+    el("p", { class: "total-grande num", text: `${lecturasHoy().toLocaleString("es-CO")} lecturas hoy` }),
+    el("p", { class: "nota", text: `Ayer: ${num(localStorage.getItem(`lecturas_${proyecto}_${ayer}`)).toLocaleString("es-CO")} lecturas. Plan gratis: 50.000 lecturas al día entre todos los equipos.` }),
+    el("p", { class: "nota", text: "Abrir el programa cuesta unas 14 lecturas más lo que haya cambiado. Lo que más consume: abrirlo en un navegador nuevo o en modo incógnito (descarga todo), y revisar la base de datos en la consola de Firebase." })));
   const conteo = COLS.map(k => `${k}: ${DB[k].size}`).join(" · ");
   v.append(el("div", { class: "caja" }, el("h3", { text: "Datos y sincronización" }),
     el("p", { class: "nota", text: `Registros en este equipo: ${conteo}` }),
@@ -2070,6 +2234,7 @@ function importarSQLite() {
       `\nEl plan gratis de Firebase permite unas 20.000 escrituras al día.\n\n¿Importar ahora?`, "Importar");
     if (!ok) return;
     const barra = el("i"), txt = el("p", { class: "nota", text: "Subiendo…" });
+    pausarEscucha();
     const m = modal("Importando a Firebase", el("div", {}, txt, el("div", { class: "barra-prog" }, barra), el("p", { class: "nota", text: "No cierre esta ventana hasta que termine." })));
     try {
       for (let i = 0; i < docs.length; i += 450) {
@@ -2084,8 +2249,12 @@ function importarSQLite() {
         barra.style.width = (hechos / docs.length * 100) + "%";
         txt.textContent = `Subidos ${hechos.toLocaleString("es-CO")} de ${docs.length.toLocaleString("es-CO")}…`;
       }
+      // Lo recién subido ya está en este equipo: escuchar solo lo que llegue desde ahora.
+      const ya = Timestamp.fromMillis(Date.now());
+      for (const c of COLS) if (!maxU[c] || maxU[c].toMillis() < ya.toMillis()) maxU[c] = ya;
+      escucharTodo();
       m.cerrar(); aviso("Importación terminada."); pintarMenu(); ir("Inicio", verInicio);
-    } catch (e) { m.cerrar(); aviso("La importación se detuvo: " + e.message + ". Puede volver a intentarlo; no se duplica nada.", "error"); }
+    } catch (e) { escucharTodo(); m.cerrar(); aviso("La importación se detuvo: " + e.message + ". Puede volver a intentarlo; no se duplica nada.", "error"); }
   };
   input.click();
 }
@@ -2134,6 +2303,7 @@ $("#refrescar").addEventListener("click", () => { hayCambiosRemotos = false; $("
 function iniciar() {
   const conf = leerConfig();
   if (!conf) return mostrar("config");
+  proyecto = conf.projectId || "pos";
   const app = initializeApp(conf);
   auth = getAuth(app);
   fs = initializeFirestore(app, {
@@ -2145,11 +2315,11 @@ function iniciar() {
     if (listo) return;
     listo = true;
     mostrar("carga");
-    await cargarDatos((t, p) => { $("#carga-texto").textContent = t; $("#carga-barra").style.width = p + "%"; });
+    if (!await cargarDatos((t, p) => { $("#carga-texto").textContent = t; $("#carga-barra").style.width = p + "%"; })) return;
     mostrar("app"); pintarMenu(); ir("Inicio", verInicio); pintarSync();
   });
 }
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
+
 iniciar();
 </script>
 </body>
