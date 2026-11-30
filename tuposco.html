@@ -2858,11 +2858,83 @@ function prodPorRef(cod,nom){
   return (c && S.productos.find(p=>String(p.codigo||'').trim()===c)) || (n && S.productos.find(p=>normTxt(p.nombre).trim()===n)) ||
     (c && S.productos.find(p=>normTxt(p.nombre).trim()===normTxt(c).trim())) || null;
 }
-/* en las importaciones el tercero se busca SOLO por documento: si no está creado, la fila no se sube */
-function terceroImpDoc(coll,doc,quien){
-  if(!docKey(doc)) return 'falta el documento del '+quien;
-  return terceroPorDoc(coll,doc) || ('el '+quien+' con documento '+doc+' no está creado (créalo primero)');
+/* ---- lo que no existe se CREA al subir: primero se muestra en la vista previa ----
+   Cada cosa nueva es un objeto "pendiente" que ya tiene su id; todas las filas que
+   la nombran apuntan al mismo objeto. Al confirmar, se guardan solo los pendientes
+   que usan las filas que sí se suben. */
+let _NUEVOS=null;
+function nuevosReset(){ _NUEVOS={clientes:{},proveedores:{},productos:{},cuentas:{},proyectos:{}}; }
+nuevosReset();
+function pendTercero(coll,doc,nombre){
+  const k=docKey(doc), L=_NUEVOS[coll];
+  if(!L[k]){ const nom=String(nombre||'').trim()||((coll==='clientes'?'Cliente ':'Proveedor ')+String(doc).trim());
+    L[k]= coll==='clientes'? {id:uid('cl'),nombre:nom,doc:String(doc).trim(),telefono:'',limite:0,activo:true,_nuevo:'clientes'}
+                          : {id:uid('pr'),nombre:nom,nit:String(doc).trim(),contacto:'',telefono:'',activo:true,_nuevo:'proveedores'}; }
+  else if(nombre && /^(Cliente|Proveedor) /.test(L[k].nombre)) L[k].nombre=String(nombre).trim();
+  return L[k];
 }
+/* busca el tercero por documento; si no está, lo deja listo para crear */
+function terceroImpDoc(coll,doc,quien,nombre){
+  if(!docKey(doc)){
+    const porNom=nombre? buscaPorNombre(coll,nombre) : null;
+    return porNom || 'falta el documento del '+quien;
+  }
+  return terceroPorDoc(coll,doc) || pendTercero(coll,doc,nombre);
+}
+function prodImp(cod,nom,costo,precio){
+  const p=prodPorRef(cod,nom); if(p) return p;
+  const nombre=String(nom||'').trim()||String(cod||'').trim(); if(!nombre) return 'falta el producto';
+  const k=normTxt(nombre).trim(), L=_NUEVOS.productos;
+  if(!L[k]) L[k]={id:uid('p'),nombre:nombre,codigo:String(cod||'').trim(),precio:Number(precio)||0,costoManual:Number(costo)||0,
+    unidad:'und',stockMin:0,emoji:'🛒',receta:[],activo:true,orden:0,sinComanda:true,categoriaId:'',proyectoId:'',_nuevo:'productos'};
+  else { if(!L[k].precio && precio) L[k].precio=Number(precio)||0; if(!L[k].costoManual && costo) L[k].costoManual=Number(costo)||0; }
+  return L[k];
+}
+function cuentaImp(nom,medio){
+  if(!nom) return null;
+  const c=buscaPorNombre('cuentas',nom); if(c) return c;
+  const k=normTxt(nom).trim(), L=_NUEVOS.cuentas;
+  if(!L[k]){ const n=normTxt(nom), tipo=/caja|efectivo|cajon/.test(n)? 'caja' : 'banco';
+    L[k]={id:uid('ct'),nombre:String(nom).trim(),tipo:tipo,medio: tipo==='caja'? 'efectivo' : (medio&&medio!=='efectivo'? medio : 'transferencia'),saldoInicial:0,activo:true,_nuevo:'cuentas'}; }
+  return L[k];
+}
+function proyImp(n){
+  if(!n) return '';
+  const p=proyectosTodos().find(x=>normTxt(x.nombre)===normTxt(n)); if(p) return p.id;
+  const k=normTxt(n).trim(), L=_NUEVOS.proyectos;
+  if(!L[k]) L[k]={id:uid('py'),nombre:String(n).trim(),color:PROY_COLORES[(proyectosTodos().length+Object.keys(L).length)%PROY_COLORES.length],activo:true,_nuevo:'proyectos'};
+  return L[k].id;
+}
+/* qué pendientes usan las filas que se van a subir */
+function nuevosUsados(filas){
+  const usados=new Set(), ids=new Set();
+  const mirar=v=>{ if(v && typeof v==='object' && v._nuevo) usados.add(v); else if(typeof v==='string') ids.add(v); };
+  filas.forEach(x=>Object.keys(x).forEach(k=>mirar(x[k])));
+  Object.values(_NUEVOS.proyectos).forEach(p=>{ if(ids.has(p.id)) usados.add(p); });
+  return [...usados];
+}
+const NUEVO_NOM={clientes:['cliente','clientes','👤'],proveedores:['proveedor','proveedores','🚚'],productos:['producto','productos','🏷️'],cuentas:['caja o banco','cajas o bancos','🏦'],proyectos:['proyecto','proyectos','📂']};
+function nuevosHTML(lista){
+  if(!lista.length) return '';
+  const g={}; lista.forEach(o=>(g[o._nuevo]=g[o._nuevo]||[]).push(o));
+  return '<div style="margin-bottom:10px;padding:9px 12px;border-radius:10px;background:var(--brand-soft);border:1px solid var(--brand)">'+
+    '<b class="tiny">✨ No estaban creados: se van a crear al subir</b>'+
+    Object.keys(g).map(k=>{ const n=NUEVO_NOM[k];
+      return '<div class="tiny" style="margin-top:5px">'+n[2]+' <b>'+g[k].length+' '+(g[k].length===1?n[0]:n[1])+':</b> '+
+        g[k].slice(0,25).map(o=>esc(o.nombre)+(o.doc||o.nit? ' ('+esc(o.doc||o.nit)+')' : o.codigo? ' ('+esc(o.codigo)+')' : '')).join(', ')+(g[k].length>25? '…' : '')+'</div>'; }).join('')+
+    '<div class="tiny muted" style="margin-top:5px">Después les puedes completar los datos (teléfono, precio, categoría…) en su módulo.</div></div>';
+}
+function crearNuevos(lista){
+  const orden=['proyectos','cuentas','clientes','proveedores','productos'];
+  lista.slice().sort((a,b)=>orden.indexOf(a._nuevo)-orden.indexOf(b._nuevo)).forEach(o=>{
+    const k=o._nuevo; delete o._nuevo;
+    if(k==='proyectos'){ if(!proyPorId(o.id)){ S.cfg.proyectos=proyectosTodos().concat([o]); saveCfg(); } return; }
+    if(k==='clientes'||k==='proveedores'){ const ya=terceroPorDoc(k,k==='clientes'? o.doc : o.nit); if(ya){ Object.assign(o,ya); return; } }
+    put(k,o);
+    if(k==='productos') asegurarInventario(o);
+  });
+}
+
 /* repite documento dentro del mismo archivo */
 function validarDocsRepetidos(campo){ return (l,mal)=>{ const vistos={};
   return l.filter(x=>{ const k=docKey(x[campo]); if(vistos[k]){ mal.push({fila:x._fila,msg:'el documento '+x[campo]+' ya viene en la fila '+vistos[k]}); return false; }
@@ -2916,8 +2988,8 @@ const IMPORTADORES={
     ej:[['7701234567890','Cuaderno 100 hojas',40,2500,4000,16],['','Cargador USB-C',15,9000,4000,16]],
     notas:['"cantidad" es lo que hay HOY: el sistema deja el stock en ese número.',
       'Si hay más de lo que dice el sistema, entra la diferencia con el "costo_unitario" (y las tasas, si manejas dólares y bolívares).',
-      'Si hay menos, sale la diferencia.','El producto se busca por código y, si no, por nombre. Debe existir en Productos.'],
-    leer:o=>{ const p=prodPorRef(o.codigo,o.producto); if(!p) return 'no encontré el producto «'+(o.producto||o.codigo||'')+'»';
+      'Si hay menos, sale la diferencia.','El producto se busca por código y, si no, por nombre. Si no existe, se crea (sin precio de venta: se pone después o al vender).'],
+    leer:o=>{ const p=prodImp(o.codigo,o.producto,toN(o.costo_unitario)); if(typeof p==='string') return p;
       if(o.cantidad==='' || o.cantidad==null || isNaN(toN(o.cantidad))) return 'falta la cantidad';
       return {p:p, q:toN(o.cantidad), costo:toN(o.costo_unitario), tu:toN(o.tasa_usd), tb:toN(o.tasa_bs), _t:p.nombre+' → '+num(toN(o.cantidad),2)}; },
     aplicar:l=>{ let n=0; l.forEach(x=>{ const g=asegurarInventario(x.p); const dif=round(x.q-(Number(g.stock)||0),4);
@@ -2936,14 +3008,15 @@ const IMPORTADORES={
       '"condicion": contado o credito. A crédito queda en Tesorería ▸ Por pagar y "vence" es la fecha límite.',
       'De contado: si pones "cuenta" (el nombre de una caja o banco), la plata sale de ahí; si la dejas vacía, la compra queda pagada sin mover caja (ya la habías pagado).',
       '"impuesto" se toma de la primera fila de cada factura.',
-      'El proveedor se busca por "proveedor_documento" (NIT). Si no está creado, esas filas NO se suben: créalo primero en Proveedores. La columna "proveedor" es solo de referencia.'],
-    leer:o=>{ const p=prodPorRef(o.codigo,o.producto); if(!p) return 'no encontré el producto «'+(o.producto||o.codigo||'')+'»';
-      if(!(toN(o.cantidad)>0)) return 'falta la cantidad';
-      const pv=terceroImpDoc('proveedores',o.proveedor_documento,'proveedor'); if(typeof pv==='string') return pv;
+      'El proveedor se busca por "proveedor_documento" (NIT). Si no existe, se crea con ese NIT y el nombre de la columna "proveedor".',
+      'Los productos, cuentas y proyectos que no existan también se crean. Antes de subir te muestro todo lo que se va a crear.'],
+    leer:o=>{ if(!(toN(o.cantidad)>0)) return 'falta la cantidad';
+      const p=prodImp(o.codigo,o.producto,toN(o.costo_unitario)); if(typeof p==='string') return p;
+      const pv=terceroImpDoc('proveedores',o.proveedor_documento,'proveedor',o.proveedor); if(typeof pv==='string') return pv;
       const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
-      if(o.cuenta && !buscaPorNombre('cuentas',o.cuenta)) return 'no existe la cuenta «'+o.cuenta+'»';
-      const py=proyPorNombre(o.proyecto); if(py===null) return 'no existe el proyecto «'+o.proyecto+'»';
-      return {p:p, q:toN(o.cantidad), c:toN(o.costo_unitario), fecha:f||todayISO(), factura:o.factura, pv:pv,
+      const cta=cuentaImp(o.cuenta,'efectivo'), py=proyImp(o.proyecto);
+      if(p._nuevo && py && !p.proyectoId) p.proyectoId=py;
+      return {p:p, q:toN(o.cantidad), c:toN(o.costo_unitario), fecha:f||todayISO(), factura:o.factura, pv:pv, _cta:cta,
         imp:toN(o.impuesto), credito:esCredito(o.condicion), vence:fechaExcel(o.vence)||'', cuenta:o.cuenta||'', proyecto:py||'',
         tu:toN(o.tasa_usd), tb:toN(o.tasa_bs), _t:(o.factura||'')+' · '+p.nombre+' × '+num(toN(o.cantidad),2)}; },
     aplicar:grupos=>{ let n=0;
@@ -2977,24 +3050,25 @@ const IMPORTADORES={
       'Si el precio va vacío se usa el precio del producto. "descuento" (en pesos) se toma de la primera fila de la factura.',
       '"condicion": contado o credito. A crédito el cliente es obligatorio y queda en Cartera ▸ Por cobrar.',
       '"medio": efectivo, tarjeta o transferencia. "cuenta" vacía = la cuenta que usas para ese medio.',
-      'El cliente se busca por "cliente_documento". Si lo pones y no está creado, la fila NO se sube. Vacío = cliente ocasional (solo de contado).',
-      'PRIMERO sube las compras (o las existencias de Inventario): una factura que pida más de lo que hay en inventario NO se sube completa.',
+      'El cliente se busca por "cliente_documento". Si no existe, se crea con ese documento y el nombre de la columna "cliente". Vacío = cliente ocasional (solo de contado).',
+      'Cuentas y proyectos que no existan se crean. Antes de subir te muestro todo lo que se va a crear.',
+      'PRIMERO sube las compras (o las existencias de Inventario): una factura que pida más de lo que hay en inventario NO se sube. Un producto nuevo no tiene inventario, así que primero va en una compra.',
       'Necesita la caja abierta.'],
-    leer:o=>{ const p=prodPorRef(o.codigo,o.producto); if(!p) return 'no encontré el producto «'+(o.producto||o.codigo||'')+'»';
-      if(!(toN(o.cantidad)>0)) return 'falta la cantidad';
+    leer:o=>{ if(!(toN(o.cantidad)>0)) return 'falta la cantidad';
+      const p=prodImp(o.codigo,o.producto,0,toN(o.precio)); if(typeof p==='string') return p;
       const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
-      if(esCredito(o.condicion) && !docKey(o.cliente_documento)) return 'a crédito necesita el documento del cliente';
-      let cl=null; if(docKey(o.cliente_documento)){ cl=terceroImpDoc('clientes',o.cliente_documento,'cliente'); if(typeof cl==='string') return cl; }
-      if(o.cuenta && !buscaPorNombre('cuentas',o.cuenta)) return 'no existe la cuenta «'+o.cuenta+'»';
-      const py=proyPorNombre(o.proyecto); if(py===null) return 'no existe el proyecto «'+o.proyecto+'»';
+      if(esCredito(o.condicion) && !docKey(o.cliente_documento) && !(o.cliente && buscaPorNombre('clientes',o.cliente))) return 'a crédito necesita el documento del cliente';
+      let cl=null; if(docKey(o.cliente_documento)||o.cliente){ cl=terceroImpDoc('clientes',o.cliente_documento,'cliente',o.cliente); if(typeof cl==='string') cl=null; }
+      const medio=medioDeTexto(o.medio), cta=cuentaImp(o.cuenta,medio), py=proyImp(o.proyecto);
       const pr= o.precio===''||o.precio==null? (Number(p.precio)||0) : toN(o.precio);
       if(!(pr>0)) return 'falta el precio (el producto no tiene precio de venta)';
       return {p:p, q:toN(o.cantidad), precio:pr, fecha:f||todayISO(), factura:o.factura, cl:cl, desc:toN(o.descuento),
-        credito:esCredito(o.condicion), plazo:toN(o.plazo_dias)||30, medio:medioDeTexto(o.medio), cuenta:o.cuenta||'', proyecto:py||'',
+        credito:esCredito(o.condicion), plazo:toN(o.plazo_dias)||30, medio:medio, cuenta:o.cuenta||'', proyecto:py||'', _cta:cta,
         _t:(o.factura||'')+' · '+p.nombre+' × '+num(toN(o.cantidad),2)+' · '+money(pr*toN(o.cantidad))}; },
     validarPlan:(grupos,mal)=>{ const queda={};          // inventario que va quedando, factura por factura
       return grupos.filter(g=>{ const pide={}; g.forEach(y=>pide[y.p.id]=(pide[y.p.id]||0)+y.q);
-        const falta=Object.keys(pide).map(pid=>{ const p=byId('productos',pid); if(queda[pid]===undefined) queda[pid]=maxPorReceta(p);
+        const prods={}; g.forEach(y=>prods[y.p.id]=y.p);
+        const falta=Object.keys(pide).map(pid=>{ const p=prods[pid]; if(queda[pid]===undefined) queda[pid]= p._nuevo? 0 : maxPorReceta(p);
             return (queda[pid]!==Infinity && pide[pid]>queda[pid]+0.0001)? p.nombre+' (hay '+num(Math.max(0,queda[pid]),2)+', pide '+num(pide[pid],2)+')' : null; }).filter(Boolean);
         if(falta.length){ g.forEach(y=>mal.push({fila:y._fila,msg:'factura '+y.factura+': sin inventario suficiente de '+falta.join(', ')})); return false; }
         Object.keys(pide).forEach(pid=>{ if(queda[pid]!==Infinity) queda[pid]-=pide[pid]; }); return true; }); },
@@ -3016,9 +3090,9 @@ const IMPORTADORES={
   cxc:{titulo:'Cuentas por cobrar', archivo:'modelo_por_cobrar', hoja:'Por cobrar', campos:['cliente_documento','cliente','documento','fecha','concepto','valor','vence'], oblig:['cliente_documento','valor'],
     ej:[['1020304050','Juan Pérez','FAC-88','2026-10-15','Saldo de factura',150000,'2026-11-15'],['900111222','Tienda La Esquina','','2026-10-20','Préstamo',50000,'']],
     notas:['Son saldos que te deben HOY (por ejemplo, lo que traías en tu Excel). No mueven caja: solo quedan en Cartera ▸ Por cobrar.',
-      'El cliente se busca por "cliente_documento": si no está creado, la fila NO se sube. "documento" es el número de la factura (opcional).',
+      'El cliente se busca por "cliente_documento": si no existe, se crea con ese documento y el nombre de la columna "cliente". "documento" es el número de la factura (opcional).',
       '"vence" vacío = 30 días después de la fecha.'],
-    leer:o=>{ const t=terceroImpDoc('clientes',o.cliente_documento,'cliente'); if(typeof t==='string') return t; if(!(toN(o.valor)>0)) return 'falta el valor';
+    leer:o=>{ const t=terceroImpDoc('clientes',o.cliente_documento,'cliente',o.cliente); if(typeof t==='string') return t; if(!(toN(o.valor)>0)) return 'falta el valor';
       const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
       return {ter:t, no:o.documento||'', fecha:f||todayISO(), concepto:o.concepto||'Saldo inicial', valor:toN(o.valor), vence:fechaExcel(o.vence)||'',
         _t:t.nombre+' · '+money(toN(o.valor))}; },
@@ -3026,9 +3100,9 @@ const IMPORTADORES={
   cxp:{titulo:'Cuentas por pagar', archivo:'modelo_por_pagar', hoja:'Por pagar', campos:['proveedor_documento','proveedor','documento','fecha','concepto','valor','vence'], oblig:['proveedor_documento','valor'],
     ej:[['900123456','Distribuidora Central','FV-55','2026-10-10','Factura pendiente',320000,'2026-11-10'],['79123456','Arrendador local','','2026-11-01','Arriendo de noviembre',800000,'2026-11-30']],
     notas:['Son saldos que debes HOY. No mueven caja: solo quedan en Tesorería ▸ Por pagar.',
-      'El proveedor se busca por "proveedor_documento": si no está creado, la fila NO se sube. "documento" es el número de la factura (opcional).',
+      'El proveedor se busca por "proveedor_documento": si no existe, se crea con ese documento y el nombre de la columna "proveedor". "documento" es el número de la factura (opcional).',
       '"vence" vacío = 30 días después de la fecha.'],
-    leer:o=>{ const t=terceroImpDoc('proveedores',o.proveedor_documento,'proveedor'); if(typeof t==='string') return t; if(!(toN(o.valor)>0)) return 'falta el valor';
+    leer:o=>{ const t=terceroImpDoc('proveedores',o.proveedor_documento,'proveedor',o.proveedor); if(typeof t==='string') return t; if(!(toN(o.valor)>0)) return 'falta el valor';
       const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
       return {ter:t, no:o.documento||'', fecha:f||todayISO(), concepto:o.concepto||'Saldo inicial', valor:toN(o.valor), vence:fechaExcel(o.vence)||'',
         _t:t.nombre+' · '+money(toN(o.valor))}; },
@@ -3039,17 +3113,17 @@ const IMPORTADORES={
         ['2026-11-04','ingreso','Nequi',50000,'Reparación de celular','servicios','','','Tecnología']],
     notas:['"tipo": pago (sale plata) o ingreso (entra plata).','"cuenta" debe ser el nombre exacto de una caja o banco.',
       'Estos movimientos SÍ cambian el saldo de la cuenta. Los pagos cuentan como gasto en la utilidad (según su categoría).',
-      '"tercero_documento" es opcional: si lo pones, debe ser de un proveedor o cliente ya creado; si no está creado, la fila NO se sube.'],
+      '"tercero_documento" es opcional. Si no existe, se crea (proveedor en los pagos, cliente en los ingresos). La cuenta y el proyecto también se crean si no existen.'],
     leer:o=>{ const tp=/^(pago|egreso|gasto|salida)/i.test(String(o.tipo||''))? 'egreso' : /^(ingreso|cobro|entrada)/i.test(String(o.tipo||''))? 'ingreso' : null;
-      if(!tp) return 'el tipo debe ser pago o ingreso'; const c=buscaPorNombre('cuentas',o.cuenta||''); if(!c) return 'no existe la cuenta «'+(o.cuenta||'')+'»';
+      if(!tp) return 'el tipo debe ser pago o ingreso'; if(!o.cuenta) return 'falta la cuenta'; const c=cuentaImp(o.cuenta,'efectivo');
       if(!(toN(o.valor)>0)) return 'falta el valor'; const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
-      const py=proyPorNombre(o.proyecto); if(py===null) return 'no existe el proyecto «'+o.proyecto+'»';
-      let ter=null; if(docKey(o.tercero_documento)){ const pv=terceroPorDoc('proveedores',o.tercero_documento), cl=pv? null : terceroPorDoc('clientes',o.tercero_documento);
-        if(!pv && !cl) return 'el tercero con documento '+o.tercero_documento+' no está creado (créalo primero)';
-        ter= pv? {id:'proveedor:'+pv.id,nombre:pv.nombre} : {id:'cliente:'+cl.id,nombre:cl.nombre}; }
-      return {tipo:tp, c:c, valor:toN(o.valor), fecha:f||todayISO(), concepto:o.concepto||'', categoria:normTxt(o.categoria||'otros'), ter:ter, proyecto:py||'',
+      const py=proyImp(o.proyecto);
+      let ter=null, tobj=null; if(docKey(o.tercero_documento)){ const pv=terceroPorDoc('proveedores',o.tercero_documento), cl=pv? null : terceroPorDoc('clientes',o.tercero_documento);
+        tobj= pv||cl||pendTercero(tp==='egreso'?'proveedores':'clientes',o.tercero_documento,o.tercero);
+        ter={tipo: (pv||(!cl&&tp==='egreso'))? 'proveedor' : 'cliente', o:tobj}; }
+      return {tipo:tp, c:c, _t3:tobj, valor:toN(o.valor), fecha:f||todayISO(), concepto:o.concepto||'', categoria:normTxt(o.categoria||'otros'), ter:ter, proyecto:py||'',
         _t:(tp==='egreso'?'Pago':'Ingreso')+' · '+(o.concepto||'')+' · '+money(toN(o.valor))}; },
-    aplicar:l=>{ l.forEach(x=>{ const tid=x.ter? x.ter.id : '', tnom=x.ter? x.ter.nombre : '';
+    aplicar:l=>{ l.forEach(x=>{ const tid=x.ter? x.ter.tipo+':'+x.ter.o.id : '', tnom=x.ter? x.ter.o.nombre : '';
         const m={id:uid('mv'),fecha:fechaTs(x.fecha),cuentaId:x.c.id,tipo:x.tipo,monto:round(x.valor,2),concepto:x.concepto,categoria:x.categoria,
           refTipo:'',refId:'',terceroId:tid,terceroNombre:tnom,usuarioId:S.user?S.user.id:'',turnoId:'',importado:true};
         if(x.proyecto) m.proyectoId=x.proyecto; put('movimientos',m); });
@@ -3101,6 +3175,7 @@ function mImportarModulo(lista,sel){
         const d=IMPORTADORES[k];
         $('#ix_prev',m).innerHTML='<div class="hintx">Leyendo '+esc(f.name)+'…</div>';
         try{
+          nuevosReset();
           const hojas=await leerTabla(f);
           const nom=Object.keys(hojas).find(h=>normCab(h)===normCab(d.hoja)) || Object.keys(hojas).find(h=>normCab(h)!=='instrucciones') || Object.keys(hojas)[0];
           const rows=(hojas[nom]||[]);
@@ -3116,9 +3191,11 @@ function mImportarModulo(lista,sel){
           plan= d.agrupar? Object.values(ok.reduce((a,x)=>{ (a[x._g]=a[x._g]||[]).push(x); return a; },{})) : ok;
           if(d.validarPlan){ plan=d.validarPlan(plan,mal); mal.sort((a,b)=>a.fila-b.fila);
             const quedan=d.agrupar? [].concat(...plan) : plan; ok.length=0; quedan.forEach(x=>ok.push(x)); }
+          const nuevos=nuevosUsados(ok); plan._nuevos=nuevos;
           $('#ix_prev',m).innerHTML='<div class="card"><div class="hd"><h3>Esto encontré en «'+esc(nom)+'»</h3><div class="spacer"></div>'+
               '<span class="pill ok">'+ok.length+' filas listas</span>'+(mal.length? ' <span class="pill bad">'+mal.length+' con problemas</span>':'')+
               (d.agrupar? ' <span class="pill info">'+plan.length+' documentos</span>' : '')+'</div><div class="bd">'+
+            nuevosHTML(nuevos)+
             (mal.length? '<div style="margin-bottom:10px"><b class="tiny" style="color:var(--bad)">Estas filas NO se suben (corrígelas y vuelve a subir el archivo):</b>'+
               '<ul class="tiny" style="margin:6px 0 0 18px;max-height:150px;overflow:auto">'+mal.slice(0,80).map(x=>'<li>Fila '+x.fila+': '+esc(x.msg)+'</li>').join('')+'</ul></div>' : '')+
             (ok.length? '<div class="tiny muted" style="margin-bottom:4px">Vista previa:</div><div style="max-height:220px;overflow:auto">'+
@@ -3134,8 +3211,8 @@ function mImportarModulo(lista,sel){
         if(!plan || !plan.length) return;
         const d=IMPORTADORES[k];
         if(d.caja && !cajaAbiertaAhora()){ closeModal(); return exigirCaja('subir ventas'); }
-        let msg='';
-        try{ msg=d.aplicar(plan); }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
+        let msg='', nn=(plan._nuevos||[]).length;
+        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
         closeModal(); render(); toast('Listo · '+d.titulo+': '+msg,'ok',7000);
       };
     }});
