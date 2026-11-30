@@ -221,7 +221,12 @@ textarea.list{width:100%;min-height:260px;resize:vertical;padding:10px;border:1p
   #tab-eq .grp h3{grid-column:1/-1}
   .recui{max-width:100%;bottom:58px}
 }
+@media (max-width:860px){
+  .insp.docked{position:static;margin:0 14px 12px;box-shadow:none;border-color:var(--gel)}
+}
 @media (max-width:600px){
+  .stagewrap{height:60svh;min-height:340px}
+  .insp.docked{margin:0 8px 10px}
   .top{padding:8px 12px;gap:10px}
   .brand{font-size:20px}.brand svg{width:28px}
   .proj{font-size:16px}
@@ -1589,6 +1594,16 @@ document.addEventListener('keydown',e=>{
 });
 
 let tTimer;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tTimer);tTimer=setTimeout(()=>t.classList.remove('on'),1600);}
+
+/* ---------- en teléfono la ficha del equipo va debajo del escenario ---------- */
+const mqNarrow=window.matchMedia('(max-width:860px)'),mqLand=window.matchMedia('(orientation:landscape) and (max-height:520px) and (min-width:560px)');
+function placeInspector(){
+  const el=$('#insp'),docked=mqNarrow.matches&&!mqLand.matches;
+  if(docked&&!el.classList.contains('docked')){$('.stagewrap').after(el);el.classList.add('docked');}
+  else if(!docked&&el.classList.contains('docked')){$('#vp').appendChild(el);el.classList.remove('docked');}
+}
+[mqNarrow,mqLand].forEach(m=>{if(m.addEventListener)m.addEventListener('change',placeInspector);else if(m.addListener)m.addListener(placeInspector);});
+placeInspector();
 
 /* ---------- inicio ---------- */
 $('#projTitle').textContent=S.name;
