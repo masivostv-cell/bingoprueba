@@ -1896,7 +1896,8 @@ function mVentaVentana(){
           '<button class="btn sm" id="vpadd">+ Otro pago</button></div><div class="bd">'+
           (mm? '<div class="row wrap" style="gap:6px;margin-bottom:10px"><span class="tiny muted">Todo en:</span>'+
             '<button class="btn sm" data-todo="COP">$ Pesos</button><button class="btn sm" data-todo="USD">US$</button><button class="btn sm" data-todo="BS">Bs</button></div>' : '')+
-          '<div id="vpagos"></div><div id="vpest" style="margin-top:10px"></div></div></div>'+
+          '<div id="vpagos"></div><div id="vcruce" class="hide" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--panel2)"></div>'+
+          '<div id="vpest" style="margin-top:10px"></div></div></div>'+
       '</div>',
     footer:'<label class="row tiny" style="gap:6px"><input type="checkbox" id="vimp" '+(S.cfg.impTicket!==false?'checked':'')+'> Imprimir ticket</label>'+
       '<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="vok">Registrar venta</button>',
@@ -1945,22 +1946,40 @@ function mVentaVentana(){
         }
         return T;
       }
+      /* cruce con los anticipos que el cliente dio (están en Por pagar) */
+      const _vsel={};
+      function pintaCruceV(){
+        const box=$('#vcruce',m), pc=pagos.find(x=>x.medio==='cruce');
+        box.classList.toggle('hide',!pc); if(!pc) return;
+        const cl=byId('clientes',cbCl.valor()||'');
+        pintarCruce(box, cl? anticiposDe('cxp','clientes',cl) : null, _vsel,
+          ()=>{ const T=calc(); return round(T.total-sum(pagos.filter(x=>x.medio!=='cruce'),x=>enPesos(x,T)),2); }, 'cliente',
+          ()=>{ pc.monto=round(sum(Object.values(_vsel),x=>Number(x)||0),2); const inp=$$('#vpagos [data-pi]',m).map(r=>$('[data-pv]',r))[pagos.indexOf(pc)]; if(inp) inp.value=pc.monto||''; pintaTot(); });
+      }
+      let _clAnt='';
+      const vigilaCl=()=>setTimeout(()=>{ const v=cbCl.valor()||''; if(v!==_clAnt){ _clAnt=v; Object.keys(_vsel).forEach(k=>delete _vsel[k]);
+        const pc=pagos.find(x=>x.medio==='cruce'); if(pc){ pc.monto=''; pintaPagos(); } pintaCruceV(); pintaTot(); } },300);
+      m.addEventListener('click',vigilaCl); m.addEventListener('keyup',e=>{ if(e.key==='Enter') vigilaCl(); });
       function pintaPagos(){
         $('#vpagos',m).innerHTML=pagos.map((p,i)=>
           '<div data-pi="'+i+'" style="padding:8px 0;border-bottom:1px dashed var(--line)">'+
           '<div class="grid" style="grid-template-columns:repeat('+(mm?3:2)+',1fr);gap:6px;margin-bottom:6px">'+
-            (mm? '<select data-pm>'+opcionesMoneda(p.moneda)+'</select>' : '')+
-            '<select data-pme>'+MEDIOS.filter(x=>x.k!=='credito').map(x=>'<option value="'+x.k+'"'+(p.medio===x.k?' selected':'')+'>'+x.e+' '+x.n+'</option>').join('')+'</select>'+
-            '<select data-pc>'+opcionesCuenta(p.medio,p.cuentaId)+'</select></div>'+
-            '<div class="row" style="gap:6px;align-items:center"><div style="flex:1"><input data-pv type="number" step="any" inputmode="decimal" placeholder="'+(pagos.length===1?'Exacto':'Monto')+'" value="'+(p.monto===''?'':p.monto)+'" style="font-weight:700">'+
+            (mm? (p.medio==='cruce'? '<span class="tiny muted" style="align-self:center">en pesos</span>' : '<select data-pm>'+opcionesMoneda(p.moneda)+'</select>') : '')+
+            '<select data-pme>'+MEDIOS.filter(x=>x.k!=='credito').concat([MEDIO_CRUCE]).map(x=>'<option value="'+x.k+'"'+(p.medio===x.k?' selected':'')+'>'+x.e+' '+x.n+'</option>').join('')+'</select>'+
+            (p.medio==='cruce'? '<span class="tiny muted" style="align-self:center">no mueve caja</span>' : '<select data-pc>'+opcionesCuenta(p.medio,p.cuentaId)+'</select>')+'</div>'+
+            '<div class="row" style="gap:6px;align-items:center"><div style="flex:1"><input data-pv type="number" step="any" inputmode="decimal" placeholder="'+(pagos.length===1?'Exacto':'Monto')+'" value="'+(p.monto===''?'':p.monto)+'" style="font-weight:700"'+(p.medio==='cruce'?' readonly title="Sale de los anticipos marcados abajo"':'')+'>'+
               '<div class="tiny muted" data-peq></div></div>'+
             (pagos.length>1? '<button class="btn ghost sm" data-px>✕</button>' : '')+'</div></div>').join('');
         $$('#vpagos [data-pi]',m).forEach(row=>{ const i=+row.dataset.pi, p=pagos[i];
           if($('[data-pm]',row)) $('[data-pm]',row).onchange=e=>{ p.moneda=e.target.value; pintaTot(); };
-          $('[data-pme]',row).onchange=e=>{ p.medio=e.target.value; p.cuentaId=cuentaDeMedio(p.medio); $('[data-pc]',row).innerHTML=opcionesCuenta(p.medio,p.cuentaId); };
-          $('[data-pc]',row).onchange=e=>{ p.cuentaId=e.target.value; };
+          $('[data-pme]',row).onchange=e=>{ p.medio=e.target.value;
+            if(p.medio==='cruce'){ if(pagos.filter(x=>x.medio==='cruce').length>1){ p.medio='efectivo'; toast('Ya hay un pago por cruce','warn'); }
+              else { p.moneda='COP'; p.cuentaId=''; p.monto=round(sum(Object.values(_vsel),x=>Number(x)||0),2)||''; } }
+            else p.cuentaId=cuentaDeMedio(p.medio);
+            pintaPagos(); pintaCruceV(); pintaTot(); };
+          if($('[data-pc]',row)) $('[data-pc]',row).onchange=e=>{ p.cuentaId=e.target.value; };
           $('[data-pv]',row).oninput=e=>{ p.monto= e.target.value===''? '' : toN(e.target.value); pintaTot(); };
-          if($('[data-px]',row)) $('[data-px]',row).onclick=()=>{ pagos.splice(i,1); pintaPagos(); pintaTot(); };
+          if($('[data-px]',row)) $('[data-px]',row).onclick=()=>{ pagos.splice(i,1); if(!pagos.some(x=>x.medio==='cruce')) Object.keys(_vsel).forEach(k=>delete _vsel[k]); pintaPagos(); pintaCruceV(); pintaTot(); };
         });
       }
       function pintaFilas(){
@@ -2033,20 +2052,25 @@ function mVentaVentana(){
           let pag=round(sum(ps,p=>enPesos(p,T)),2);
           if(pag<T.total-0.5) return toast('Falta '+money(T.total-pag)+' por pagar (o cambia la condición a crédito)','warn',6000);
           let sobra=round(pag-T.total,2);
-          pg=ps.map(p=>{ const cop=round(enPesos(p,T),2); return {medio:p.medio, monto:cop, recibido:cop, cuentaId:p.cuentaId||cuentaDeMedio(p.medio),
+          if(ps.some(p=>p.medio==='cruce') && !clienteId) return toast('Para cruzar un anticipo escoge el cliente','warn');
+          pg=ps.map(p=>{ const cop=round(enPesos(p,T),2); return {medio:p.medio, monto:cop, recibido:cop, cuentaId:p.medio==='cruce'? '' : (p.cuentaId||cuentaDeMedio(p.medio)),
             moneda:p.moneda, montoMoneda:round(Number(p.monto)||0,2), tasa:p.moneda==='USD'? round(T.rU,4) : p.moneda==='BS'? round(T.rB,4) : 1}; });
-          for(let k=pg.length-1;k>=0 && sobra>0.004;k--){ const q=Math.min(sobra,pg[k].monto); pg[k].monto=round(pg[k].monto-q,2); sobra=round(sobra-q,2); }
+          if(sobra>0.004 && pg.some(p=>p.medio==='cruce') && sum(pg.filter(p=>p.medio==='cruce'),p=>p.monto)>T.total+0.5) return toast('El cruce es más que el total de la venta: baja el valor a cruzar','warn',6000);
+          for(let k=pg.length-1;k>=0 && sobra>0.004;k--){ if(pg[k].medio==='cruce') continue; const q=Math.min(sobra,pg[k].monto); pg[k].monto=round(pg[k].monto-q,2); sobra=round(sobra-q,2); }
           pg=pg.filter(p=>p.monto>0.004);
-          for(const p of pg){ if(bloqueaCaja(p.cuentaId)) return conCaja(p.cuentaId,()=>$('#vok',m).click(),'Venta por '+money(p.monto)); }
+          for(const p of pg){ if(p.medio!=='cruce' && bloqueaCaja(p.cuentaId)) return conCaja(p.cuentaId,()=>$('#vok',m).click(),'Venta por '+money(p.monto)); }
         }
         const prev=(S.cart && S.cart.items && S.cart.items.length)? S.cart : null;
         S.cart=newCart({clienteId:clienteId, descuento:T.desc, descuentoMotivo:T.desc? 'Descuento en la venta':''});
         S.cart.items=T.lin.map(i=>{ const p=byId('productos',i.productoId)||{};
           return {id:uid('it'),productoId:i.productoId,nombre:p.nombre||'',precio:Number(i.precio)||0,cant:Number(i.cant)||0,nota:'',env:0,envNota:''}; });
-        const vuelto=round(sum(pg,p=>p.recibido)-T.total,2);
+        const vuelto=round(sum(pg.filter(p=>p.medio!=='cruce'),p=>p.recibido)+sum(pg.filter(p=>p.medio==='cruce'),p=>p.monto)-T.total,2);
+        const cruceSel=Object.assign({},_vsel), hayCruce=pg.some(p=>p.medio==='cruce');
         const imp=$('#vimp',m).checked, py=($('#pyv',m)||{}).value||'', fe=$('#vfe',m).value||todayISO();
         closeModal();
-        registrarVenta({pagos:pg, credito:credito, clienteId:clienteId, plazo:toN($('#vplz',m).value)||30, imprimir:imp, proyectoId:py, fecha:fe});
+        const vv=registrarVenta({pagos:pg, credito:credito, clienteId:clienteId, plazo:toN($('#vplz',m).value)||30, imprimir:imp, proyectoId:py, fecha:fe});
+        if(vv && hayCruce){ vv.cruces=aplicarCruces('cxp',cruceSel,'Cruce con la venta '+vv.no,vv.id); put('ventas',vv);
+          toast('Anticipo cruzado: '+vv.cruces.map(x=>x.no+' '+money(x.monto)).join(' · '),'ok',7000); render(); }
         if(prev){ S.cart=prev; if(S.view==='pos'){ paintCart(); paintGrid(); } }
         if(vuelto>0.5) toast('Vuelto: '+money(vuelto),'ok',8000);
       };
@@ -4786,7 +4810,7 @@ function registrarVenta(o){
     else if(c.nroTurno){ v.nroTurno=c.nroTurno; v.turnoPedidoId=c.turnoPedidoId||''; }
     else { const tp=siguienteTurnoPedido(); if(tp){ v.nroTurno=tp.n; v.turnoPedidoId=tp.tid; } } }
   put('ventas',v);
-  (v.pagos||[]).forEach(p=> movTes(p.cuentaId||cuentaDeMedio(p.medio),'ingreso',p.monto,'Venta '+v.no,'venta','venta',v.id,
+  (v.pagos||[]).filter(p=>p.medio!=='cruce').forEach(p=> movTes(p.cuentaId||cuentaDeMedio(p.medio),'ingreso',p.monto,'Venta '+v.no,'venta','venta',v.id,
     terceroDe('cliente',v.clienteId)));
   if(c.comandaId){ const cm=byId('comandas',c.comandaId); if(cm){ cm.estado='cerrada'; cm.ventaId=v.id; put('comandas',cm); } }
   if(c.mesaId) limpiarDomicilio(c.mesaId);          // el domicilio temporal se libera solo
@@ -4968,9 +4992,51 @@ function firmar(doc){
   doc.ediciones=(Number(doc.ediciones)||0)+1;
   return doc;
 }
+/* ===================== CRUCE DE ANTICIPOS =====================
+   Forma de pago «Cruce»: la compra o la venta se paga con un anticipo que ya
+   existe con ese tercero, sin mover caja.
+   · Compra a un proveedor  → se cruza con lo que le diste por adelantado (Por cobrar).
+   · Venta a un cliente      → se cruza con lo que él te dio por adelantado (Por pagar). */
+const MEDIO_CRUCE={k:'cruce',n:'Cruce',e:'🔁'};
+function anticiposDe(tipoDoc,coll,ter){
+  if(!ter) return [];
+  const ids=['cliente:'+ter.id,'proveedor:'+ter.id], doc=coll==='clientes'? ter.doc : ter.nit;
+  if(docKey(doc)){ const otro=terceroPorDoc(coll==='clientes'?'proveedores':'clientes',doc); if(otro) ids.push((coll==='clientes'?'proveedor:':'cliente:')+otro.id); }
+  return S.otrosdocs.filter(d=>d.tipo===tipoDoc && d.estado!=='anulado' && saldoDoc(d)>0.5 && esCarteraTexto(d.categoria,d.concepto) &&
+      (ids.indexOf(d.terceroId)>=0 || (!d.terceroId && normTxt(d.terceroNombre||'')===normTxt(ter.nombre||''))))
+    .sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
+}
+/* panel con el listado de anticipos del tercero; sel = {docId: monto} */
+function pintarCruce(box,docs,sel,falta,quien,onCambio){
+  if(!docs){ box.innerHTML='<div class="tiny" style="color:var(--warn)">Escoge primero el '+quien+' para ver sus anticipos.</div>'; return; }
+  if(!docs.length){ box.innerHTML='<div class="tiny" style="color:var(--bad)">Este '+quien+' no tiene anticipos pendientes para cruzar.</div>'; return; }
+  box.innerHTML='<div class="tiny muted" style="margin-bottom:6px">Anticipos de este '+quien+'. Marca cuáles cruzar y cuánto de cada uno.</div>'+
+    docs.map(d=>{ const on=sel[d.id]!==undefined;
+      return '<div class="row" style="gap:8px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)">'+
+        '<input type="checkbox" data-xc="'+d.id+'"'+(on?' checked':'')+'>'+
+        '<div style="flex:1;min-width:0"><b>'+esc(d.no)+'</b> <span class="tiny muted">'+fdate(d.fecha)+'</span>'+
+          '<div class="tiny muted">'+esc(d.concepto||'Anticipo')+' · saldo <b>'+money(saldoDoc(d))+'</b></div></div>'+
+        '<input data-xv="'+d.id+'" type="number" step="any" min="0" value="'+(on? sel[d.id] : '')+'" placeholder="$ 0" style="width:120px;text-align:right;font-weight:700"'+(on?'':' disabled')+'></div>'; }).join('');
+  $$('[data-xc]',box).forEach(ch=>ch.onchange=()=>{ const d=docs.find(x=>x.id===ch.dataset.xc);
+    if(ch.checked){ const usado=sum(Object.keys(sel).filter(k=>k!==d.id),k=>Number(sel[k])||0);
+      sel[d.id]=round(Math.max(0,Math.min(saldoDoc(d),falta()-usado)),2)||round(saldoDoc(d),2); }
+    else delete sel[d.id];
+    pintarCruce(box,docs,sel,falta,quien,onCambio); onCambio(); });
+  $$('[data-xv]',box).forEach(inp=>inp.oninput=()=>{ const d=docs.find(x=>x.id===inp.dataset.xv);
+    let v=toN(inp.value); if(v>saldoDoc(d)){ v=round(saldoDoc(d),2); inp.value=v; } sel[d.id]=v; onCambio(); });
+}
+/* abona los anticipos cruzados (sin mover caja) y los deja ligados al documento */
+function aplicarCruces(tipoDoc,sel,nota,refId){
+  const out=[];
+  Object.keys(sel||{}).forEach(id=>{ const d=byId('otrosdocs',id), v=round(Number(sel[id])||0,2); if(!d || v<=0.004) return;
+    abonarDocs(tipoDoc,[{doc:d,monto:Math.min(v,saldoDoc(d))}],'','cruce',nota).forEach(a=>{ a.cruceRef=refId; put('abonos',a); out.push({docId:id,no:d.no,abonoId:a.id,monto:a.monto}); }); });
+  return out;
+}
 function borrarDerivados(refTipo,refId){
   S.movimientos.filter(m=>m.refId===refId && (!refTipo||m.refTipo===refTipo)).forEach(m=>remove('movimientos',m.id));
   S.movinv.filter(m=>m.refId===refId).forEach(m=>remove('movinv',m.id));
+  (S.abonos||[]).filter(a=>a.cruceRef===refId).forEach(a=>{ remove('abonos',a.id);
+    const d=byId('otrosdocs',a.docId); if(d && d.estado!=='anulado' && saldoDoc(d)>0.5){ d.estado='pendiente'; put('otrosdocs',d); } });
 }
 /* devuelve al inventario lo que consumió una venta, a su costo original */
 function devolverConsumo(v,motivo){
@@ -7621,9 +7687,10 @@ function edCompra(orig){
         '<div class="f"><label>&nbsp;</label><div class="hintx" id="vinfo"></div></div></div>'+
       '<div id="pagob" class="grid" style="grid-template-columns:1fr 1.4fr;margin-bottom:12px">'+
         '<div class="f"><label>Forma de pago</label><select id="fp">'+
-          MEDIOS.filter(x=>x.k!=='credito').map(x=>'<option value="'+x.k+'"'+
+          MEDIOS.filter(x=>x.k!=='credito').concat([MEDIO_CRUCE]).map(x=>'<option value="'+x.k+'"'+
             ((orig&&orig.medioPago===x.k)?' selected':'')+'>'+x.e+' '+x.n+'</option>').join('')+'</select></div>'+
-        '<div class="f"><label>Sale de</label><select id="ct"></select></div></div>'+
+        '<div class="f"><label id="ctlb">Sale de</label><select id="ct"></select></div></div>'+
+      '<div id="ccruce" class="hide" style="margin:-4px 0 12px;padding:8px 10px;border-radius:10px;background:var(--panel2)"></div>'+
       '<div class="row" style="margin-bottom:8px"><b>Ítems de la compra</b><span class="spacer"></span>'+
         '<button class="btn-add" id="addi">➕ Añadir '+(esComercio()?'producto':'ingrediente')+'</button></div>'+
       '<div class="itbox itscroll"><div class="itin">'+
@@ -7695,19 +7762,42 @@ function edCompra(orig){
           $('[data-x2]',row).onclick=()=>{items.splice(i,1);paintRows();calc();};
         });
       }
-      const pintaCtas=()=>{ const k=$('#fp',m).value;
-        $('#ct',m).innerHTML=opcionesCuenta(k,(orig&&orig.cuentaId)||cuentaDeMedio(k)); };
-      $('#fp',m).onchange=pintaCtas; pintaCtas();
+      const _csel={};
+      if(orig && orig.medioPago==='cruce') (orig.cruces||[]).forEach(x=>_csel[x.docId]=(_csel[x.docId]||0)+x.monto);
+      const cruceTot=()=>round(sum(Object.values(_csel),x=>Number(x)||0),2);
+      const pintaCtas=()=>{ const k=$('#fp',m).value, kc= k==='cruce'? 'efectivo' : k;
+        $('#ctlb',m).textContent= k==='cruce'? 'Si el anticipo no alcanza, el resto sale de' : 'Sale de';
+        $('#ct',m).innerHTML=opcionesCuenta(kc,(orig&&orig.cuentaId)||cuentaDeMedio(kc)); pintaCruceC(); };
+      function pintaCruceC(){
+        const box=$('#ccruce',m), on=$('#fp',m).value==='cruce' && !credito;
+        box.classList.toggle('hide',!on); if(!on) return;
+        const pv=byId('proveedores',cbPv.valor()||'');
+        const docs= pv? anticiposDe('cxc','proveedores',pv) : null;
+        if(docs && orig) (orig.cruces||[]).forEach(x=>{ if(!docs.some(d=>d.id===x.docId)){ const d=byId('otrosdocs',x.docId); if(d) docs.push(d); } });
+        pintarCruce(box, docs, _csel, ()=>calc().total, 'proveedor', resumenCruceC);
+        resumenCruceC();
+      }
+      function resumenCruceC(){
+        const box=$('#ccruce',m); let r=$('#ccres',m); if(!r){ r=document.createElement('div'); r.id='ccres'; r.className='tiny'; r.style.marginTop='8px'; box.appendChild(r); }
+        const t=calc().total, c=cruceTot();
+        r.innerHTML= c>t+0.5? '<span style="color:var(--bad)">El cruce ('+money(c)+') es más que la compra ('+money(t)+').</span>'
+          : '<b>Se cruza '+money(c)+'</b>'+(t-c>0.5? ' · el resto, '+money(t-c)+', sale de la cuenta escogida arriba' : ' · no sale plata de caja');
+      }
+      $('#fp',m).onchange=pintaCtas;
+      let _pvAnt=null;
+      const vigilaPv=()=>setTimeout(()=>{ const v=cbPv.valor()||''; if(v!==_pvAnt){ if(_pvAnt!==null) Object.keys(_csel).forEach(k=>delete _csel[k]); _pvAnt=v; pintaCruceC(); } },300);
+      m.addEventListener('click',vigilaPv); m.addEventListener('keyup',e=>{ if(e.key==='Enter') vigilaPv(); });
       const cbPv=combo($('#pv',m),{lista:S.proveedores.filter(p=>p.activo), valor:(orig&&orig.proveedorId)||'',
         placeholder:'Buscar proveedor…',
         sub:x=>[x.nit,x.telefono].filter(Boolean).join(' · '), crear:CREAR_PROVEEDOR});
+      pintaCtas();
       if(credito){ $('#credb',m).classList.remove('hide'); $('#pagob',m).classList.add('hide'); }
       $('#addi',m).onclick=()=>{ items.push({ingredienteId:'',cantidad:1,costoUnit:0}); paintRows(); calc();
         const rs=$$('#rows [data-i]',m), u=rs[rs.length-1]; if(u){ const inp=$('[data-g] input',u); if(inp) setTimeout(()=>inp.focus(),30); } };
       $('#iv',m).oninput=calc;
       if($('#ctu',m)){ $('#ctu',m).oninput=calc; $('#ctb',m).oninput=calc; }
       $('#cd',m).onchange=e=>{ credito=e.target.value==='credito';
-        $('#credb',m).classList.toggle('hide',!credito); $('#pagob',m).classList.toggle('hide',credito);
+        $('#credb',m).classList.toggle('hide',!credito); $('#pagob',m).classList.toggle('hide',credito); pintaCruceC();
         $('#vinfo',m).textContent= credito? 'Vence el '+dateAdd($('#fe',m).value,toN($('#plz',m).value)) : ''; };
       $('#plz',m).oninput=()=>{ $('#vinfo',m).textContent='Vence el '+dateAdd($('#fe',m).value,toN($('#plz',m).value)); };
       paintRows(); calc();
@@ -7742,8 +7832,11 @@ function edCompra(orig){
         const tasaU=$('#ctu',m)? toN($('#ctu',m).value) : 0, tasaB=$('#ctb',m)? toN($('#ctb',m).value) : 0;
         if($('#ctu',m) && (!(tasaU>0) || !(tasaB>0))){ $('#ctu',m).focus(); return toast('Escribe las tasas de esta compra: pesos por 1 USD y pesos por 1 Bs','warn',6000); }
         const t=calc();
-        if(!credito && bloqueaCaja($('#ct',m).value))
-          return conCaja($('#ct',m).value,()=>$('#ok',m).click(),'Pago de compra por '+money(t.total));
+        const esCruce=!credito && $('#fp',m).value==='cruce', cruzado=esCruce? cruceTot() : 0, resto=round(t.total-cruzado,2);
+        if(esCruce && cruzado<=0.004) return toast('Marca el anticipo que vas a cruzar (o cambia la forma de pago)','warn',6000);
+        if(esCruce && cruzado>t.total+0.5) return toast('El cruce es más que el total de la compra: baja el valor a cruzar','warn',6000);
+        if(!credito && (!esCruce || resto>0.004) && bloqueaCaja($('#ct',m).value))
+          return conCaja($('#ct',m).value,()=>$('#ok',m).click(),'Pago de compra por '+money(esCruce? resto : t.total));
         let parcial=false;
         const fOrig={};      // al corregir, lo comprado conserva su puesto en la fila PEPS
         if(orig) S.capas.filter(x=>x.refTipo==='compra' && x.refId===orig.id).forEach(x=>{ if(!fOrig[x.ingredienteId]) fOrig[x.ingredienteId]=x.fecha; });
@@ -7754,7 +7847,7 @@ function edCompra(orig){
           subtotal:t.sub, impuesto:t.iva, total:t.total, credito:credito,
           vence: credito? dateAdd($('#fe',m).value||todayISO(),toN($('#plz',m).value)):'',
           estado: credito?'pendiente':'pagada',
-          medioPago: credito?'':$('#fp',m).value, cuentaId: credito?'':$('#ct',m).value,
+          medioPago: credito?'':$('#fp',m).value, cuentaId: credito||(esCruce&&resto<=0.004)? '' : $('#ct',m).value,
           usuarioId:S.user?S.user.id:''};
         if($('#pyc',m)){ const x=$('#pyc',m).value; cp.proyectoId= x==='__auto'? '' : x; }
         if(tasaU>0){ cp.tasaUsd=tasaU; cp.tasaBs=tasaB; cp.usd=round(cp.total/tasaU,2); cp.bs=tasaB? round(cp.total/tasaB,2) : 0;
@@ -7767,9 +7860,11 @@ function edCompra(orig){
         { let np=0; Object.keys(_pv).forEach(gid=>{ const g=byId('ingredientes',gid), pr=g&&g.productoId? byId('productos',g.productoId) : null, v=round(_pv[gid],2);
             if(pr && v>0 && v!==Number(pr.precio)){ pr.precio=v; put('productos',pr); np++; } });
           if(np) setTimeout(()=>toast('Precio de venta actualizado en '+np+' producto'+(np>1?'s':''),'ok',4000),400); }
-        if(!credito) movTes(cp.cuentaId,'egreso',cp.total,'Compra '+cp.no+' · '+nameOf('proveedores',cp.proveedorId),'compra','compra',cp.id,
+        if(!credito && (!esCruce || resto>0.004)) movTes(cp.cuentaId,'egreso',esCruce? resto : cp.total,'Compra '+cp.no+' · '+nameOf('proveedores',cp.proveedorId)+(esCruce?' (resto del cruce)':''),'compra','compra',cp.id,
           terceroDe('proveedor',cp.proveedorId));
-        if(!credito && !cp.cuentaId) toast('Ojo: la compra quedó sin cuenta de salida','warn',5000);
+        if(esCruce){ cp.cruces=aplicarCruces('cxc',_csel,'Cruce con la compra '+cp.no,cp.id); cp.cruzado=cruzado; put('compras',cp);
+          setTimeout(()=>toast('Anticipo cruzado: '+cp.cruces.map(x=>x.no+' '+money(x.monto)).join(' · '),'ok',7000),500); }
+        if(!credito && !cp.cuentaId && !esCruce) toast('Ojo: la compra quedó sin cuenta de salida','warn',5000);
         if(orig) firmar(cp), put('compras',cp);
         closeModal(); render();
         const resumen=items.slice(0,6).map(i=>{ const g=byId('ingredientes',i.ingredienteId)||{};
@@ -8752,6 +8847,77 @@ function origenMov(m){
   return o||(m.categoria==='traslado'?'traslado':'manual');
 }
 
+/* ===================== DISPONIBILIDAD DE DINERO =====================
+   Cuánta plata hay HOY, sumando todas las cajas (efectivo) y todos los
+   bancos, con lo que te deben y lo que debes para ver la posición real. */
+function datosDisponibilidad(cts){
+  const cuentas=cts.map(c=>({id:c.id, n:c.nombre, tipo:c.tipo==='caja'?'caja':'banco', medio:c.medio||'', saldo:round(saldoCuenta(c.id),2),
+    abierta: c.tipo==='caja'? !!turnoDeCaja(c.id) : null}));
+  const cajas=cuentas.filter(c=>c.tipo==='caja'), bancos=cuentas.filter(c=>c.tipo==='banco');
+  const enCaja=round(sum(cajas,c=>c.saldo),2), enBanco=round(sum(bancos,c=>c.saldo),2), total=round(enCaja+enBanco,2);
+  const DC=cxc(), DP=cxp(), hoy=todayISO(), en15=dateAdd(hoy,15);
+  const porCobrar=round(sum(DC,saldoDoc),2), porPagar=round(sum(DP,saldoDoc),2);
+  const pagar15=round(sum(DP.filter(d=>d.vence && d.vence<=en15),saldoDoc),2), cobrar15=round(sum(DC.filter(d=>d.vence && d.vence<=en15),saldoDoc),2);
+  return {cuentas,cajas,bancos,enCaja,enBanco,total,porCobrar,porPagar,pagar15,cobrar15,
+    neto:round(total+porCobrar-porPagar,2), negativas:cuentas.filter(c=>c.saldo<-0.5)};
+}
+function disponibilidadHTML(cts,ing,egr,tras){
+  const D=datosDisponibilidad(cts), mm=multiMoneda(), tu=tasaUsdHoy(), tb=tasaBsHoy();
+  const eq=v=> mm&&(tu||tb)? '<div class="tiny muted">'+(tu? fUsd(v/tu) : '')+(tu&&tb?' · ':'')+(tb? fBs(v/tb) : '')+'</div>' : '';
+  const fila=c=>'<div class="tline" data-dct="'+c.id+'" style="cursor:pointer"><span>'+(c.tipo==='caja'?'💵 ':'🏦 ')+esc(c.n)+
+      (c.tipo==='caja'? ' <span class="pill '+(c.abierta?'ok':'')+'" style="font-size:10px">'+(c.abierta?'abierta':'cerrada')+'</span>' : '')+'</span>'+
+    '<span class="v mono"'+(c.saldo<-0.5?' style="color:var(--bad)"':'')+'>'+money(c.saldo)+'</span></div>';
+  const bloque=(tit,l,tot)=>'<div><b style="font-size:13px">'+tit+'</b><div style="margin-top:6px">'+
+    (l.length? l.map(fila).join('') : '<div class="tiny muted">No hay cuentas de este tipo</div>')+
+    '<div class="tline tot"><span><b>Total</b></span><span class="v mono"><b>'+money(tot)+'</b></span></div></div></div>';
+  const pct=v=>D.total>0? num(Math.max(0,v)/D.total*100,0)+'%' : '—';
+  return '<div class="card" style="margin-bottom:14px;border-top:4px solid var(--brand)"><div class="hd"><h3>💰 Disponibilidad de dinero</h3>'+
+      '<div class="spacer"></div>'+
+      '<button class="btn sm" id="dispwa" title="Copiar para enviar">📋 Copiar</button><button class="btn sm" id="dispimp">🖨️ Imprimir</button></div><div class="bd">'+
+    '<div class="kpis">'+
+      '<div class="kpi acc-brand"><div class="lb">Total disponible</div><div class="vl">'+money(D.total)+'</div><div class="df">cajas + bancos</div>'+eq(D.total)+'</div>'+
+      '<div class="kpi acc-ok"><div class="lb">💵 En cajas (efectivo)</div><div class="vl">'+money(D.enCaja)+'</div><div class="df">'+D.cajas.length+' caja(s) · '+pct(D.enCaja)+'</div>'+eq(D.enCaja)+'</div>'+
+      '<div class="kpi acc-info"><div class="lb">🏦 En bancos</div><div class="vl">'+money(D.enBanco)+'</div><div class="df">'+D.bancos.length+' cuenta(s) · '+pct(D.enBanco)+'</div>'+eq(D.enBanco)+'</div>'+
+      '<div class="kpi '+(D.neto>=0?'acc-ok':'acc-bad')+'"><div class="lb">Posición neta</div><div class="vl">'+money(D.neto)+'</div><div class="df">disponible + por cobrar − por pagar</div></div>'+
+    '</div>'+
+    '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:14px">'+
+      bloque('💵 Cajas',D.cajas,D.enCaja)+bloque('🏦 Bancos',D.bancos,D.enBanco)+
+      '<div><b style="font-size:13px">📊 Compromisos</b><div style="margin-top:6px">'+
+        '<div class="tline"><span>Disponible hoy</span><span class="v mono">'+money(D.total)+'</span></div>'+
+        '<div class="tline"><span>+ Por cobrar <span class="tiny muted">(vence en 15 días: '+money(D.cobrar15)+')</span></span><span class="v mono">'+money(D.porCobrar)+'</span></div>'+
+        '<div class="tline"><span>− Por pagar <span class="tiny muted">(vence en 15 días: '+money(D.pagar15)+')</span></span><span class="v mono" style="color:var(--bad)">'+money(D.porPagar)+'</span></div>'+
+        '<div class="tline tot"><span><b>= Posición neta</b></span><span class="v mono"><b'+(D.neto<0?' style="color:var(--bad)"':'')+'>'+money(D.neto)+'</b></span></div>'+
+        '<div class="tline" style="margin-top:6px"><span>Movimiento de hoy</span><span class="v tiny">+'+money(ing||0)+' · −'+money(egr||0)+(tras? ' · traslados '+money(tras) : '')+'</span></div>'+
+        (D.pagar15>D.total+0.5? '<div class="tiny" style="color:var(--bad);margin-top:6px">⚠ Lo que vence por pagar en 15 días es más de lo disponible.</div>' : '')+
+      '</div></div>'+
+    '</div>'+
+    (D.negativas.length? '<div class="tiny" style="color:var(--bad);margin-top:10px">⚠ '+D.negativas.map(c=>esc(c.n)).join(', ')+' está(n) en negativo: falta registrar el saldo inicial o una entrada.</div>' : '')+
+    '<div class="tiny muted" style="margin-top:8px">Saldos a las '+ftime(now())+' de hoy, acumulados de siempre (no solo del turno). Toca una caja o banco para ver su recorrido.</div>'+
+  '</div></div>';
+}
+function textoDisponibilidad(cts){
+  const D=datosDisponibilidad(cts);
+  let x='*DISPONIBILIDAD DE DINERO*\n'+nombreDelNegocio()+' · '+fdate(now(),true)+'\n\n';
+  x+='*Cajas (efectivo): '+money(D.enCaja)+'*\n'+D.cajas.map(c=>'• '+c.n+': '+money(c.saldo)).join('\n')+'\n\n';
+  x+='*Bancos: '+money(D.enBanco)+'*\n'+D.bancos.map(c=>'• '+c.n+': '+money(c.saldo)).join('\n')+'\n\n';
+  x+='*TOTAL DISPONIBLE: '+money(D.total)+'*\n';
+  if(multiMoneda() && tasaUsdHoy()) x+='(≈ '+fUsd(D.total/tasaUsdHoy())+(tasaBsHoy()? ' · '+fBs(D.total/tasaBsHoy()) : '')+')\n';
+  x+='\nPor cobrar: '+money(D.porCobrar)+'\nPor pagar: '+money(D.porPagar)+' (vence en 15 días: '+money(D.pagar15)+')\n*Posición neta: '+money(D.neto)+'*';
+  return x;
+}
+function htmlDisponibilidad(cts){
+  const D=datosDisponibilidad(cts), nom=nombreDelNegocio();
+  const tr=(a,b,c)=>'<tr'+(c?' class="t"':'')+'><td>'+a+'</td><td class="r">'+b+'</td></tr>';
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Disponibilidad · '+esc(nom)+'</title><style>@page{size:letter;margin:15mm}'+
+    'body{font:12px/1.45 Arial,Helvetica,sans-serif;color:#111}h1{font-size:18px;margin:0}h3{margin:14px 0 4px;color:#0f3d3a}.sub{color:#555}'+
+    'table{width:100%;border-collapse:collapse}td{padding:4px 6px;border-bottom:1px solid #e2e8f0}.r{text-align:right;white-space:nowrap}'+
+    'tr.t td{font-weight:bold;border-top:1.5px solid #475569;background:#f8fafc}</style></head><body>'+
+    '<h1>'+esc(nom)+'</h1><div class="sub">Disponibilidad de dinero · '+fdate(now(),true)+'</div>'+
+    '<h3>Cajas (efectivo)</h3><table>'+D.cajas.map(c=>tr(esc(c.n),money(c.saldo))).join('')+tr('Total cajas',money(D.enCaja),1)+'</table>'+
+    '<h3>Bancos</h3><table>'+D.bancos.map(c=>tr(esc(c.n),money(c.saldo))).join('')+tr('Total bancos',money(D.enBanco),1)+'</table>'+
+    '<h3>Resumen</h3><table>'+tr('Total disponible (cajas + bancos)',money(D.total),1)+tr('+ Por cobrar',money(D.porCobrar))+
+    tr('− Por pagar',money(D.porPagar))+tr('Por pagar que vence en 15 días',money(D.pagar15))+tr('= Posición neta',money(D.neto),1)+'</table></body></html>';
+}
 function viewCaja(vw){
   const cts=S.cuentas.filter(c=>c.activo!==false)
     .sort((a,b)=> a.tipo===b.tipo? String(a.nombre).localeCompare(String(b.nombre)) : (a.tipo==='caja'?-1:1));
@@ -8787,7 +8953,7 @@ function viewCaja(vw){
     const ing=sum(mh.filter(m=>m.tipo==='ingreso' && m.categoria!=='traslado'),m=>m.monto);
     const egr=sum(mh.filter(m=>m.tipo==='egreso' && m.categoria!=='traslado'),m=>m.monto);
     const tras=sum(mh.filter(m=>m.tipo==='egreso' && m.categoria==='traslado'),m=>m.monto);
-    let h='';
+    let h=disponibilidadHTML(cts,ing,egr,tras);
     if(t){
       /* TODO lo de esta tarjeta es SOLO del turno abierto (desde que se abrió
          la caja), aunque el turno venga de ayer. Nada de "hoy" ni saldos de
@@ -8802,7 +8968,7 @@ function viewCaja(vw){
       const lin=(txt,val,signo,cls,ayuda)=>'<div class="tline'+(cls?' '+cls:'')+'"><span>'+txt+
         (ayuda?'<div class="tiny muted" style="font-weight:400">'+ayuda+'</div>':'')+'</span><span class="v">'+(signo||'')+money(val)+'</span></div>';
       const conc=m=>esc(m.concepto||m.categoria||'Movimiento')+(m.categoria==='traslado'?' <span class="pill" style="font-size:10px">traslado</span>':'');
-      const medios=MEDIOS.filter(m=>D.porMedio[m.k]).map(m=>[m.e+' '+m.n,D.porMedio[m.k]])
+      const medios=MEDIOS.filter(m=>m.k!=='credito' && D.porMedio[m.k]).map(m=>[m.e+' '+m.n,D.porMedio[m.k]])
         .concat(Object.keys(D.porMedio).filter(k=>k!=='credito' && !MEDIOS.some(m=>m.k===k)).map(k=>[k,D.porMedio[k]]))
         .concat(D.porMedio.credito? [['🧾 A crédito',D.porMedio.credito]] : []);
       h+='<div class="card" style="margin-bottom:14px"><div class="hd"><h3>Caja abierta</h3>'+
@@ -8851,26 +9017,15 @@ function viewCaja(vw){
         'Ábrela para poder vender y mover efectivo.</p>'+
         (can('caja')? '<button class="btn pri lg" id="rabrir">Abrir caja</button>':'')+'</div></div>';
     }
-    /* los saldos de las cuentas son de siempre, no del turno: se dejan abajo y rotulados */
-    h+='<div class="hintx" style="margin:4px 0 8px"><b>Saldo actual de cada caja y banco</b> (acumulado de siempre, no es solo del turno). Toca una para ver su recorrido.</div>';
-    h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(235px,1fr))">'+
-      cts.map(c=>{
-        const ab=c.tipo==='caja'? turnoDeCaja(c.id):null;
-        const fuera=c.tipo==='caja'? movsFueraDeTurno(c.id).length:0;
-        return '<div class="card" style="cursor:pointer" data-ct="'+c.id+'"><div class="bd">'+
-        '<div class="row"><span style="font-size:20px">'+(c.tipo==='caja'?'💵':'🏦')+'</span>'+
-        '<div style="flex:1"><b>'+esc(c.nombre)+'</b><div class="tiny muted">'+esc(c.tipo)+'</div></div>'+
-        (c.tipo==='caja'? '<span class="pill '+(ab?'ok':'warn')+'">'+(ab?'abierta':'cerrada')+'</span>':'')+
-        '</div>'+
-        '<div style="font-size:21px;font-weight:750;margin-top:8px" class="mono">'+money(saldoCuenta(c.id))+'</div>'+
-        (fuera? '<div class="tiny" style="color:var(--bad);margin-top:4px">⚠ '+fuera+' movimiento(s) con la caja cerrada</div>':'')+
-        '<div class="tiny muted" style="margin-top:4px">Ver el recorrido →</div>'+
-      '</div></div>';}).join('')+'</div>';
+    /* los saldos de cada caja y banco están arriba, en «Disponibilidad de dinero» */
     $('#cbody').innerHTML=h;
     if($('#rabrir')) $('#rabrir').onclick=mAbrirCaja;
     if($('#rcerrar')) $('#rcerrar').onclick=mCerrarCaja;
     if($('#rmov')) $('#rmov').onclick=mMovimiento;
     if($('#rrel')) $('#rrel').onclick=()=>mandarCierreWA(t,null,0);
+    if($('#dispwa')) $('#dispwa').onclick=()=>copiarTexto(textoDisponibilidad(cts),'Disponibilidad copiada: pégala en WhatsApp o en un correo');
+    if($('#dispimp')) $('#dispimp').onclick=()=>verDocumento(htmlDisponibilidad(cts),'informe','');
+    $$('[data-dct]',$('#view')).forEach(b=>b.onclick=()=>{ _cajaTab=b.dataset.dct; pinta(); });
     $$('[data-ct]',$('#view')).forEach(b=>b.onclick=()=>{ _cajaTab=b.dataset.ct; pinta(); });
   }
 
