@@ -101,6 +101,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--carton); outline
 .busc-lista div { padding: 7px 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .busc-lista div.sel { background: #3d4a44; }
 .busc-lista div.vacio { color: var(--tenue); cursor: default; }
+.busc-lista div.crear { color: var(--verde); font-weight: 600; border-top: 1px solid var(--linea); }
+.con-boton { display: flex; gap: 6px; align-items: center; }
 
 /* Tablas */
 .tabla-busca { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
@@ -565,15 +567,18 @@ function buscador({ fuente, ph = "", onSel, ancho = 260, valor = "", alNoEncontr
   }
   function pintar() {
     listaEl.innerHTML = "";
-    if (!res.length) listaEl.append(el("div", { class: "vacio", text: "Sin resultados" }));
+    if (!res.length && !alNoEncontrar) listaEl.append(el("div", { class: "vacio", text: "Sin resultados" }));
     res.forEach((d, i) => listaEl.append(el("div", { class: i === idx ? "sel" : "", text: d[1],
       onmousedown: e => { e.preventDefault(); elegir(d); }, onmousemove: () => { idx = i; marcar(); } })));
+    if (alNoEncontrar) listaEl.append(el("div", { class: "crear" + (res.length ? "" : " sel"), text: `+ Crear nuevo: «${input.value.trim()}»`,
+      onmousedown: e => { e.preventDefault(); crearNuevo(); } }));
     const r = input.getBoundingClientRect();
     Object.assign(listaEl.style, { left: r.left + "px", top: (r.bottom + 2) + "px", minWidth: Math.max(r.width, 340) + "px" });
     listaEl.hidden = false;
   }
   const marcar = () => [...listaEl.children].forEach((c, i) => c.classList.toggle("sel", i === idx));
   function elegir(d) { input.value = d[0]; cerrar(); onSel && onSel(d[0], d[1]); }
+  function crearNuevo() { const t = input.value.trim(); cerrar(); alNoEncontrar(t); }
   function exacto() { const q = normalizar(input.value.trim()); const d = q && cargar().find(x => normalizar(x[0]) === q); if (d) elegir(d); return !!d; }
   input.addEventListener("focus", () => { datos = null; });
   input.addEventListener("input", () => { const q = input.value.trim(); if (!q) return cerrar(); res = buscar(q); idx = 0; pintar(); });
@@ -586,14 +591,15 @@ function buscador({ fuente, ph = "", onSel, ancho = 260, valor = "", alNoEncontr
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (abierta && res.length) elegir(res[idx]);
-      else if (!exacto() && input.value.trim() && alNoEncontrar) alNoEncontrar(input.value.trim());
+      else if (!exacto() && input.value.trim() && alNoEncontrar) crearNuevo();
     } else if (e.key === "Tab") { if (abierta && res.length) elegir(res[idx]); else exacto(); }
     else if (e.key === "Escape") cerrar();
   });
   input.addEventListener("blur", () => setTimeout(cerrar, 150));
   const obs = new MutationObserver(() => { if (!document.body.contains(input)) { listaEl.remove(); obs.disconnect(); } });
   obs.observe(document.body, { childList: true, subtree: true });
-  return { el: input, input, get: () => input.value.trim(), poner: v => { input.value = v ?? ""; cerrar(); }, foco: () => input.focus() };
+  return { el: input, input, get: () => input.value.trim(), poner: v => { input.value = v ?? ""; cerrar(); }, foco: () => input.focus(),
+    elegirValor: v => { datos = null; const d = cargar().find(x => x[0] === String(v)); if (d) elegir(d); else input.value = v ?? ""; } };
 }
 
 /* Tabla con buscador. cols: [{k, t, a:'r'|'c', f:(fila)=>texto, cls:(fila)=>clase}] */
@@ -1082,17 +1088,20 @@ function verInicio() {
    FORMATOS DE IMPRESIÓN
    ===================================================================== */
 const encabezadoTirilla = () => `<div class="c"><b class="grande">${esc(nomEmpresa())}</b><br>${esc(cfg().nit || "")}<br>Tel: ${esc(cfg().telefono || "")}<br>${esc(cfg().ciudad || "")}</div><div class="linea"></div>`;
-function imprimirFactura(f) {
+function imprimirFactura(f, copias = 1) {
   const rot = f.tipo === "VENTA" ? "CLIENTE" : "PROVEEDOR", t = tercero(f.tercero_id) || {};
   const imp = num(f.impuesto_total);
-  imprimir(`${encabezadoTirilla()}
+  const una = `${encabezadoTirilla()}
     <b>FACTURA DE ${f.tipo} N° ${f.consecutivo}</b><br>Fecha: ${esc(f.fecha)}<br>Ref: ${esc(f.numero_interno || "---")} · Empresa: ${esc(f.empresa || "")}
     <div class="linea"></div><b>${rot}:</b> ${esc(t.nombre || f.tercero_id)}<br>ID: ${esc(f.tercero_id)} · Tel: ${esc(t.telefono || "---")}
     <table><tr><th>Cant</th><th>Descripción</th><th class="r">P.Unit</th><th class="r">Subtotal</th></tr>
     ${(f.items || []).map(i => `<tr><td>${fmtK(i.cant)}</td><td>${esc(String(i.nom).slice(0, 20))}</td><td class="r">${fmtK(i.pre, 0)}</td><td class="r">${fmtK(i.sub, 0)}</td></tr>`).join("")}</table>
     <p class="r">Subtotal: ${fmt(num(f.total) - imp)}<br>IVA: ${fmt(imp)}<br><b class="grande">TOTAL: ${fmt(f.total)}</b></p>
     Método: ${esc(f.metodo_pago)}${num(f.saldo) > 0 ? `<br><b>SALDO: ${fmt(f.saldo)}</b>` : ""}
-    ${f.observaciones ? `<p>OBS: ${esc(f.observaciones)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma / recibido</div></div>`, "tirilla");
+    ${f.observaciones ? `<p>OBS: ${esc(f.observaciones)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma / recibido</div></div>`;
+  imprimir(copias > 1
+    ? Array.from({ length: copias }, (_, i) => `<div class="c"><b>${i === 0 ? "ORIGINAL" : "COPIA"}</b></div>` + una).join('<div class="salto"></div>')
+    : una, "tirilla");
 }
 function imprimirPago(p) {
   const t = tercero(p.tercero_id) || {};
@@ -1417,7 +1426,8 @@ function formFactura(modo, edit = null) {
   const lblTer = el("span", { class: "dato", text: edit ? nomTercero(edit.tercero_id) : "" });
   const ter = buscador({ fuente: fuenteTerceros, ph: modo === "VENTA" ? "Cliente (ID o nombre)" : "Proveedor (ID o nombre)", valor: edit?.tercero_id, ancho: 300,
     onSel: v => lblTer.textContent = nomTercero(v) + (tercero(v)?.es_mayorista == 1 ? " · Mayorista" : ""),
-    alNoEncontrar: t => formTercero(null, t, id => { ter.poner(id); lblTer.textContent = nomTercero(id); }) });
+    alNoEncontrar: t => formTercero(null, t, id => ter.elegirValor(id)) });
+  const nuevoTer = () => formTercero(null, ter.get(), id => { ter.elegirValor(id); prod.foco(); });
   const info = el("span", { class: "nota" });
   const cant = entrada({ type: "number", step: "any", placeholder: "Cantidad", style: "width:120px" });
   const precio = entrada({ type: "number", step: "any", placeholder: modo === "COMPRA" ? "Costo" : "Precio", style: "width:140px" });
@@ -1430,7 +1440,8 @@ function formFactura(modo, edit = null) {
     info.textContent = `${p.nombre} · Stock: ${fmtK(s)}${may ? " · precio mayorista" : ""}${num(p.impuesto_p) ? ` · IVA ${p.impuesto_p}%` : " · exento"}`;
     info.className = s > 0 ? "nota pos" : "nota neg";
     cant.focus();
-  }, alNoEncontrar: t => formProducto(null, t, p => prod.poner(p.codigo)) });
+  }, alNoEncontrar: t => formProducto(null, t, p => prod.elegirValor(p.codigo)) });
+  const nuevoProd = () => formProducto(null, prod.get(), p => prod.elegirValor(p.codigo));
   const obs = entrada({ value: edit?.observaciones || "", placeholder: "Observaciones (opcional)", style: "width:100%" });
   const total = el("div", { class: "total-grande num" });
   const tCar = tabla({ filas: carrito, buscar: false, cols: [{ t: "Detalle", f: r => r.nom + (r.rem ? " (remisión)" : "") }, { t: "Cant", a: "r", f: r => fmtK(r.cant) },
@@ -1488,15 +1499,17 @@ function formFactura(modo, edit = null) {
       obs: obs.value.trim(), carrito, edit: edit?._id, idRem });
     aviso(`${modo === "VENTA" ? "Venta" : "Compra"} #${r.numero} guardada.`);
     verFacturas(modo);
-    imprimirFactura(obt("facturas", r.id));
+    imprimirFactura(obt("facturas", r.id), modo === "COMPRA" ? 2 : 1);   // Compras: original y copia
   }
   if (edit && edit.metodo_pago === "CREDITO" && num(edit.total) - num(edit.saldo) > 0)
     v.append(el("p", { class: "alerta", text: `Esta factura tiene abonos por ${fmt(num(edit.total) - num(edit.saldo))}. Se respetarán al guardar.` }));
   v.append(
     el("div", { class: "caja" }, el("div", { class: "fila" }, campo("N° factura / referencia", ref), campo("Empresa", empresa), campo("Pago", metodo),
       modo === "VENTA" && !edit ? boton({ t: "Cargar remisión pendiente", on: cargarRemision }) : null),
-      el("div", { class: "fila" }, campo(modo === "VENTA" ? "Cliente" : "Proveedor", ter), lblTer)),
-    el("div", { class: "caja" }, el("div", { class: "fila" }, campo("Producto", prod), campo("Cantidad", cant), campo(modo === "COMPRA" ? "Costo unitario" : "Precio unitario", precio),
+      el("div", { class: "fila" }, campo(modo === "VENTA" ? "Cliente" : "Proveedor", el("div", { class: "con-boton" }, ter.el,
+        boton({ t: modo === "VENTA" ? "+ Nuevo cliente" : "+ Nuevo proveedor", tipo: "ok", on: nuevoTer }))), lblTer)),
+    el("div", { class: "caja" }, el("div", { class: "fila" }, campo("Producto", el("div", { class: "con-boton" }, prod.el,
+        boton({ t: "+ Nuevo producto", tipo: "ok", on: nuevoProd }))), campo("Cantidad", cant), campo(modo === "COMPRA" ? "Costo unitario" : "Precio unitario", precio),
       boton({ t: "Añadir", tipo: "ok", on: anadir })), info),
     el("div", { class: "fila" }, boton({ t: "Editar ítem", on: editarItem }),
       boton({ t: "Quitar ítem", tipo: "peligro", on: () => { const s = pedirSel(tCar, "un producto"); if (s) { carrito = carrito.filter(i => i !== s); pintar(); } } })),
@@ -2111,7 +2124,7 @@ function certificadoHTML(f) {
   <h3>6. Tipo de aprovechamiento</h3><p>${[...tipos].map(x => "✔ " + esc(x)).join("<br>")}</p>
   <h3>7. Impacto ambiental positivo</h3><p>Cantidad total aprovechada: ${fmtK(totalKg)} kg<br>CO2 evitado estimado: ${fmtK(co2)} kg</p>
   <h3>8. Declaración</h3><p>${esc(emp)} certifica que los residuos descritos fueron gestionados conforme al Decreto 1077 de 2015 y normativas ambientales.</p>
-  <div style="margin-top:70px;width:260px;border-top:1px solid #000;padding-top:4px"><b>${esc(c.representante || "CARLOS SAYAGO")}</b><br>${esc(c.cargo_representante || "Coordinador de Despachos")}</div>`;
+  <div style="margin-top:70px;width:260px;border-top:1px solid #000;padding-top:4px"><b>${esc(c.representante || "Carlos Sayago")}</b><br>${esc(c.cargo_representante || "Representante legal")}</div>`;
 }
 
 /* =====================================================================
@@ -2122,11 +2135,11 @@ async function verConfig(sinClave = false) {
   const c = cfg();
   const v = vista("Configuración", [{ t: "Cerrar sesión", tipo: "peligro", on: async () => { if (await confirmar("¿Cerrar sesión en este equipo?")) { await signOut(auth); location.reload(); } } }]);
   const C = (k, d = "") => entrada({ value: c[k] ?? d, style: "width:100%" });
-  const f = { nombre: C("nombre"), nit: C("nit"), telefono: C("telefono"), ciudad: C("ciudad"), representante: C("representante", "CARLOS SAYAGO"), cargo_representante: C("cargo_representante", "Coordinador de Despachos") };
+  const f = { nombre: C("nombre"), nit: C("nit"), telefono: C("telefono"), ciudad: C("ciudad"), representante: C("representante", "Carlos Sayago"), cargo_representante: C("cargo_representante", "Representante legal") };
   v.append(el("div", { class: "caja" }, el("h3", { text: "Datos de la empresa" }),
     el("div", { class: "fila" }, campo("Nombre", f.nombre, "ancho"), campo("NIT", f.nit, "ancho")),
     el("div", { class: "fila" }, campo("Teléfono", f.telefono, "ancho"), campo("Ciudad / dirección", f.ciudad, "ancho")),
-    el("div", { class: "fila" }, campo("Firma de certificados", f.representante, "ancho"), campo("Cargo", f.cargo_representante, "ancho")),
+    el("div", { class: "fila" }, campo("Representante legal (firma de certificados)", f.representante, "ancho"), campo("Cargo", f.cargo_representante, "ancho")),
     boton({ t: "Guardar datos", tipo: "pri", on: () => { const tx = new Tx(); tx.upd("config", "empresa", Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value.trim()]))); tx.commit(); pintarMenu(); aviso("Datos guardados."); } }),
     " ", boton({ t: "Cambiar clave de administrador", on: cambiarClave })));
 
@@ -2316,6 +2329,10 @@ function iniciar() {
     listo = true;
     mostrar("carga");
     if (!await cargarDatos((t, p) => { $("#carga-texto").textContent = t; $("#carga-barra").style.width = p + "%"; })) return;
+    const c0 = cfg();
+    if (normalizar(c0.representante).trim() === "CARLOS SAYAGO" || normalizar(c0.cargo_representante).trim() === "coordinador de despachos") {
+      const tx = new Tx(); tx.upd("config", "empresa", { representante: "Carlos Sayago", cargo_representante: "Representante legal" }); tx.commit();
+    }
     mostrar("app"); pintarMenu(); ir("Inicio", verInicio); pintarSync();
   });
 }
