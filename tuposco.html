@@ -1013,15 +1013,49 @@ const DEFCFG={ id:'cfg', nombre:'Mi Negocio', metodoCosto:'peps', multimoneda:fa
   fbNegocio:'', fbOn:true, autoSync:true, pullSeg:12, terminal:'A' };
 
 /* --------------- guardar: memoria → IDB → cola (outbox) -------------- */
+/* ===== TERCEROS ÚNICOS =====
+   Un tercero (identificado por su documento) sirve para todo: se puede venderle,
+   comprarle, prestarle o recibirle anticipos. Por dentro sigue habiendo una ficha
+   en clientes y otra en proveedores, pero son gemelas: mismo id, mismo documento,
+   mismo nombre y teléfono. Al crear o editar una, la otra se actualiza sola. */
+let _terSync=false;
+const esColTer=c=>c==='clientes'||c==='proveedores';
+const docTer=(c,o)=>c==='clientes'? o.doc : o.nit;
+function sincronizarTercero(coll,obj,opts){
+  const otro= coll==='clientes'? 'proveedores' : 'clientes', doc=docTer(coll,obj);
+  if(!docKey(doc)) return;
+  const tw= byId(otro,obj.id) || terceroPorDoc(otro,doc);
+  const b= tw? Object.assign({},tw) : (otro==='clientes'? {id:obj.id,limite:0} : {id:obj.id,contacto:''});
+  const antes=JSON.stringify([b.nombre,b.telefono,b.activo,docTer(otro,b)]);
+  b.nombre=obj.nombre; b.telefono=obj.telefono||b.telefono||''; b.activo=obj.activo!==false;
+  if(otro==='clientes') b.doc=doc; else b.nit=doc;
+  if(tw && antes===JSON.stringify([b.nombre,b.telefono,b.activo,docTer(otro,b)])) return;
+  _terSync=true; try{ put(otro,b,opts); } finally{ _terSync=false; }
+}
 function put(coll,obj,opts){
   opts=opts||{};
   const arr=(_PSW&&_PSW[coll])||S[coll]; if(!arr) return obj;
+  if(!_terSync && esColTer(coll) && !arr.some(x=>x.id===obj.id) && docKey(docTer(coll,obj))){
+    /* nuevo: si el documento ya existe del otro lado, usa el mismo id (es el mismo tercero) */
+    const tw=terceroPorDoc(coll==='clientes'?'proveedores':'clientes',docTer(coll,obj));
+    if(tw && !arr.some(x=>x.id===tw.id)) obj.id=tw.id;
+  }
   obj.upd=now();
   const i=arr.findIndex(x=>x.id===obj.id);
   if(i>=0) arr[i]=obj; else arr.push(obj);
   idbPut(coll,obj);
   if(opts.sync!==false) enqueue(coll,'upsert',obj);
+  if(!_terSync && esColTer(coll)) sincronizarTercero(coll,obj,opts);
   return obj;
+}
+/* deja gemelos a todos los terceros que ya existían por separado */
+function unificarTerceros(){
+  let n=0;
+  ['clientes','proveedores'].forEach(c=>{ const otro=c==='clientes'?'proveedores':'clientes';
+    (S[c]||[]).slice().forEach(o=>{ const d=docTer(c,o); if(!docKey(d)) return;
+      if(!byId(otro,o.id) && !terceroPorDoc(otro,d)) n++;
+      sincronizarTercero(c,o); }); });
+  return n;
 }
 function putMany(coll,objs,opts){ objs.forEach(o=>put(coll,o,opts)); }
 function remove(coll,id,opts){
@@ -1029,6 +1063,8 @@ function remove(coll,id,opts){
   const i=arr.findIndex(x=>x.id===id); if(i<0) return;
   arr.splice(i,1); idbDel(coll,id);
   if(!opts||opts.sync!==false) enqueue(coll,'delete',{id});
+  if(!_terSync && esColTer(coll)){ const otro=coll==='clientes'?'proveedores':'clientes';
+    if(byId(otro,id)){ _terSync=true; try{ remove(otro,id,opts); } finally{ _terSync=false; } } }
 }
 function saveCfg(){ S.cfg.id='cfg'; S.cfg.upd=now(); idbPut('config',S.cfg); enqueue('config','upsert',S.cfg); applyCfg(); }
 function saveMeta(){ S.meta.id='meta'; idbPut('meta',S.meta); }
@@ -2785,7 +2821,7 @@ const VIEWS=[
   {k:'tesoreria', n:'Tesorería',  i:'🏦'},
   {k:'caja',      n:'Caja',       i:'💵'},
   {g:'Gestión'},
-  {k:'clientes', n:'Clientes y proveedores', i:'👥'},
+  {k:'clientes', n:'Terceros', i:'👥'},
   {k:'proyectos', n:'Panel de proyectos', i:'📂'},
   {k:'reportes', n:'Reportes y utilidad',  i:'📊'},
   {k:'ajustes',  n:'Ajustes',   i:'⚙️'},
@@ -2794,7 +2830,7 @@ const VIEWS=[
 ];
 const TITLES={pos:'Punto de venta',ventas:'Ventas',compras:'Compras',
   inventario:'Inventario',productos:'Productos',cartera:'Cartera',tesoreria:'Tesorería',proyectos:'Panel de proyectos',
-  caja:'Caja',turnos:'Caja y turnos',clientes:'Clientes y proveedores',reportes:'Reportes y utilidad',ajustes:'Ajustes'};
+  caja:'Caja',turnos:'Caja y turnos',clientes:'Terceros (clientes y proveedores)',reportes:'Reportes y utilidad',ajustes:'Ajustes'};
 
 /* el nombre de arriba: para cualquier administrador abre la lista de sus
    restaurantes (si tiene uno solo, le dice cómo agregar más) */
@@ -2906,7 +2942,10 @@ function terceroImpDoc(coll,doc,quien,nombre){
     const porNom=nombre? buscaPorNombre(coll,nombre) : null;
     return porNom || 'falta el documento del '+quien;
   }
-  return terceroPorDoc(coll,doc) || pendTercero(coll,doc,nombre);
+  const t=terceroPorDoc(coll,doc); if(t) return t;
+  const o=terceroPorDoc(coll==='clientes'?'proveedores':'clientes',doc);
+  if(o){ sincronizarTercero(coll==='clientes'?'proveedores':'clientes',o); const t2=terceroPorDoc(coll,doc); if(t2) return t2; }
+  return pendTercero(coll,doc,nombre);
 }
 function prodImp(cod,nom,costo,precio){
   const p=prodPorRef(cod,nom); if(p) return p;
@@ -2986,28 +3025,28 @@ const IMPORTADORES={
     aplicar:l=>{ l.forEach(x=>{ if(x.categoria && !buscaPorNombre('categorias',x.categoria))
         put('categorias',{id:uid('c'),nombre:x.categoria,emoji:'🏷️',orden:0,activo:true}); });
       const pl=_planVacio(); pl.productos=l; const r=aplicarImport(pl); return r.creados+' creados · '+r.actualizados+' actualizados'; }},
-  clientes:{titulo:'Clientes', archivo:'modelo_clientes', hoja:'Clientes', campos:['documento','nombre','telefono','cupo'], oblig:['documento','nombre'],
+  clientes:{titulo:'Terceros (clientes)', archivo:'modelo_terceros', hoja:'Clientes', campos:['documento','nombre','telefono','cupo'], oblig:['documento','nombre'],
     ej:[['1020304050','Juan Pérez','3001234567',300000],['900111222','Tienda La Esquina','3157654321',0]],
     notas:['El documento es obligatorio y es la llave: si ya existe un cliente con ese documento, se actualiza; si no, se crea.',
       'No importan puntos, espacios ni el dígito de verificación (900.111.222-3 = 900111222).','"cupo" es cuánto le puedes fiar (0 = sin cupo).'],
     leer:o=>{ if(!docKey(o.documento)) return 'falta el documento'; if(!o.nombre) return 'falta el nombre';
-      const ex=terceroPorDoc('clientes',o.documento);
+      const ex=terceroPorDoc('clientes',o.documento)||terceroPorDoc('proveedores',o.documento);
       return {doc:String(o.documento).trim(), nombre:o.nombre, telefono:o.telefono||'', limite:toN(o.cupo), ex:ex,
         _t:o.documento+' · '+o.nombre+(ex? ' (actualiza)' : ' (nuevo)')}; },
     validarPlan:validarDocsRepetidos('doc'),
-    aplicar:l=>{ let c=0,a=0; l.forEach(x=>{ const d=x.ex||{id:uid('cl'),activo:true};
+    aplicar:l=>{ let c=0,a=0; l.forEach(x=>{ const d=(x.ex&&byId('clientes',x.ex.id))||(x.ex? {id:x.ex.id,activo:true} : {id:uid('cl'),activo:true});
         Object.assign(d,{doc:x.doc,nombre:x.nombre,telefono:x.telefono||d.telefono||'',limite:x.limite,activo:true});
         put('clientes',d); x.ex? a++ : c++; }); return c+' creados · '+a+' actualizados'; }},
-  proveedores:{titulo:'Proveedores', archivo:'modelo_proveedores', hoja:'Proveedores', campos:['nit','nombre','contacto','telefono'], oblig:['nit','nombre'],
+  proveedores:{titulo:'Terceros (proveedores)', archivo:'modelo_terceros_nit', hoja:'Proveedores', campos:['nit','nombre','contacto','telefono'], oblig:['nit','nombre'],
     ej:[['900123456','Distribuidora Central','Ventas','3101234567']],
     notas:['El NIT (o documento) es obligatorio y es la llave: si ya existe, se actualiza; si no, se crea.',
       'No importan puntos, espacios ni el dígito de verificación.'],
     leer:o=>{ if(!docKey(o.nit)) return 'falta el NIT'; if(!o.nombre) return 'falta el nombre';
-      const ex=terceroPorDoc('proveedores',o.nit);
+      const ex=terceroPorDoc('proveedores',o.nit)||terceroPorDoc('clientes',o.nit);
       return {nit:String(o.nit).trim(), nombre:o.nombre, contacto:o.contacto||'', telefono:o.telefono||'', ex:ex,
         _t:o.nit+' · '+o.nombre+(ex? ' (actualiza)' : ' (nuevo)')}; },
     validarPlan:validarDocsRepetidos('nit'),
-    aplicar:l=>{ let c=0,a=0; l.forEach(x=>{ const d=x.ex||{id:uid('pr'),activo:true};
+    aplicar:l=>{ let c=0,a=0; l.forEach(x=>{ const d=(x.ex&&byId('proveedores',x.ex.id))||(x.ex? {id:x.ex.id,activo:true} : {id:uid('pr'),activo:true});
         Object.assign(d,{nit:x.nit,nombre:x.nombre,contacto:x.contacto||d.contacto||'',telefono:x.telefono||d.telefono||'',activo:true});
         put('proveedores',d); x.ex? a++ : c++; }); return c+' creados · '+a+' actualizados'; }},
   inventario:{titulo:'Existencias de inventario', archivo:'modelo_inventario', hoja:'Inventario',
@@ -3313,7 +3352,8 @@ function botonExcelHTML(){ return (IMP_POR_VISTA[S.view] && puedeEditar())? '<bu
 
 let _repAnt=false;
 function topact(html){
-  if(!_repAnt && S.user && S.movimientos){ _repAnt=true; try{ repararAnticipos(); }catch(e){ console.error(e); } } $('#topact').innerHTML=html+botonExcelHTML();
+  if(!_repAnt && S.user && S.movimientos){ _repAnt=true; try{ repararAnticipos(); }catch(e){ console.error(e); }
+    try{ const n=unificarTerceros(); if(n) setTimeout(()=>toast(n+' terceros quedaron disponibles para vender y comprar (un tercero sirve para todo)','ok',7000),1200); }catch(e){ console.error(e); } } $('#topact').innerHTML=html+botonExcelHTML();
   const b=$('#tb_xl'); if(b) b.onclick=()=>{ const l=IMP_POR_VISTA[S.view];
     let sel=null; if(S.view==='clientes'){ const on=$('#ktabs .tabs button.on'); if(on && on.dataset.t==='pro') sel='proveedores'; }
     mImportarModulo(l,sel); }; }
@@ -3747,16 +3787,16 @@ function terceroPorDoc(coll,doc,menosId){
 function crearClienteRapido(nombre,d){
   const doc=String((d&&d.doc)||'').trim();
   if(!docKey(doc)) throw new Error('Escribe el número de documento del cliente');
-  const ya=terceroPorDoc('clientes',doc);
-  if(ya){ toast('Ese documento ya es de «'+ya.nombre+'»: se usa ese cliente','ok',5000); return ya.id; }
+  const ya=terceroPorDoc('clientes',doc)||terceroPorDoc('proveedores',doc);
+  if(ya){ if(!byId('clientes',ya.id)) sincronizarTercero('proveedores',ya); toast('Ese documento ya es de «'+ya.nombre+'»: se usa ese tercero','ok',5000); return byId('clientes',ya.id)? ya.id : (terceroPorDoc('clientes',doc)||ya).id; }
   const c={id:uid('cl'),nombre:nombre.trim(),doc:doc,telefono:(d&&d.telefono)||'',limite:0,activo:true};
   put('clientes',c); return c.id;
 }
 function crearProveedorRapido(nombre,d){
   const doc=String((d&&d.doc)||'').trim();
   if(!docKey(doc)) throw new Error('Escribe el NIT o documento del proveedor');
-  const ya=terceroPorDoc('proveedores',doc);
-  if(ya){ toast('Ese documento ya es de «'+ya.nombre+'»: se usa ese proveedor','ok',5000); return ya.id; }
+  const ya=terceroPorDoc('proveedores',doc)||terceroPorDoc('clientes',doc);
+  if(ya){ if(!byId('proveedores',ya.id)) sincronizarTercero('clientes',ya); toast('Ese documento ya es de «'+ya.nombre+'»: se usa ese tercero','ok',5000); return byId('proveedores',ya.id)? ya.id : (terceroPorDoc('proveedores',doc)||ya).id; }
   const p={id:uid('pr'),nombre:nombre.trim(),nit:doc,contacto:'',telefono:(d&&d.telefono)||'',activo:true};
   put('proveedores',p); return p.id;
 }
@@ -10673,80 +10713,78 @@ function imprimirInforme(r){
 }
 
 /* ======================= CLIENTES Y PROVEEDORES ======================= */
+function listaTercerosUnica(){
+  const out=[], vistos={};
+  S.clientes.concat(S.proveedores).forEach(o=>{ const esC=S.clientes.indexOf(o)>=0, d=esC? o.doc : o.nit, k=docKey(d)||('id:'+o.id);
+    let e=vistos[k]; if(!e){ e=vistos[k]={k:k, id:o.id, nombre:o.nombre, doc:d||'', telefono:o.telefono||'', contacto:'', limite:0, cli:null, pro:null}; out.push(e); }
+    if(esC){ e.cli=o; e.limite=o.limite||0; } else { e.pro=o; e.contacto=o.contacto||''; }
+    if(!e.telefono && o.telefono) e.telefono=o.telefono; });
+  out.forEach(e=>{ const tids=[e.cli&&('cliente:'+e.cli.id), e.pro&&('proveedor:'+e.pro.id)].filter(Boolean);
+    e.ventas=e.cli? sum(S.ventas.filter(v=>v.clienteId===e.cli.id&&v.estado!=='anulada'),v=>v.total) : 0;
+    e.compras=e.pro? sum(S.compras.filter(x=>x.proveedorId===e.pro.id&&x.estado!=='anulada'),x=>x.total) : 0;
+    e.cobrar=round(sum(cxc().filter(d=>(e.cli&&d.clienteId===e.cli.id)||tids.indexOf(d.terceroId)>=0),saldoDoc),2);
+    e.pagar=round(sum(cxp().filter(d=>(e.pro&&d.proveedorId===e.pro.id)||tids.indexOf(d.terceroId)>=0),saldoDoc),2); });
+  return out.sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre)));
+}
 function viewClientes(vw){
-  let tab='cli', q='';
-  topact('<button class="btn pri sm" id="add">+ Nuevo</button>');
-  vw.innerHTML='<div id="ktabs"></div><div id="kbody"></div>';
-  $('#ktabs').appendChild(tabsBar([['cli','Clientes'],['pro','Proveedores']],tab,t=>{tab=t;q='';paint();}));
-  function conBusca(html,n,total){
-    return barraBusca(tab==='cli'?'Buscar cliente por nombre, documento o teléfono…':'Buscar proveedor…',q)+html;
-  }
-  function enganchar(n,total){
-    $('#bqn').textContent = q? n+' de '+total : total+' registros';
+  let q='';
+  topact('<button class="btn pri sm" id="add">+ Nuevo tercero</button>');
+  vw.innerHTML='<div class="hintx" style="margin-bottom:10px">Un tercero sirve para todo: le puedes vender, comprar, prestar o recibir anticipos. '+
+    'Se identifica por su documento, que no se repite.</div><div id="kbody"></div>';
+  $('#add').onclick=()=>edTercero('clientes',null);
+  function paint(){
+    const todos=listaTercerosUnica(), l=filtra(todos,q,[x=>x.nombre,x=>x.doc||'',x=>x.telefono||'',x=>x.contacto||'']);
+    const neg=v=>v>0.5? '<b style="color:var(--bad)">'+money(v)+'</b>' : '<span class="muted">—</span>';
+    $('#kbody').innerHTML=barraBusca('Buscar tercero por nombre, documento o teléfono…',q)+'<div class="card"><div class="bd p0">'+tbl([
+      {t:'Tercero',f:e=>'<b>'+esc(e.nombre)+'</b>'+(e.contacto? '<div class="tiny muted">'+esc(e.contacto)+'</div>' : '')},
+      {t:'Documento',f:e=>esc(e.doc||'—')},
+      {t:'Teléfono',f:e=>esc(e.telefono||'—')},
+      {t:'Le vendiste',num:1,f:e=>e.ventas? money(e.ventas) : '<span class="muted">—</span>'},
+      {t:'Le compraste',num:1,f:e=>e.compras? money(e.compras) : '<span class="muted">—</span>'},
+      {t:'Te debe',num:1,f:e=>neg(e.cobrar)},
+      {t:'Le debes',num:1,f:e=>neg(e.pagar)},
+      {t:'',f:e=>'<button class="btn ghost sm" data-e="'+esc(e.k)+'">✎</button>'}
+    ],l,{empty:q?'Nada coincide con «'+esc(q)+'»':'Sin terceros',icon:'👥'})+'</div></div>';
+    $('#bqn').textContent = q? l.length+' de '+todos.length : todos.length+' terceros';
     const el=$('#bq'); el.oninput=debounce(()=>{ q=el.value; const pos=el.selectionStart; paint();
       const n2=$('#bq'); n2.focus(); n2.setSelectionRange(pos,pos); },160);
-  }
-  function paint(){
-    $$('#ktabs .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
-    $('#add').onclick=()=> tab==='cli'? edTercero('clientes',null): edTercero('proveedores',null);
-    if(tab==='cli'){
-      const todos=S.clientes, l=filtra(todos,q,[x=>x.nombre,x=>x.doc||'',x=>x.telefono||'']);
-      $('#kbody').innerHTML=conBusca('<div class="card"><div class="bd p0">'+tbl([
-        {t:'Cliente',f:c=>'<b>'+esc(c.nombre)+'</b>'},
-        {t:'Documento',f:c=>esc(c.doc||'—')},
-        {t:'Teléfono',f:c=>esc(c.telefono||'—')},
-        {t:'Compras',num:1,f:c=>S.ventas.filter(v=>v.clienteId===c.id&&v.estado!=='anulada').length},
-        {t:'Facturado',num:1,f:c=>money(sum(S.ventas.filter(v=>v.clienteId===c.id&&v.estado!=='anulada'),v=>v.total))},
-        {t:'Cupo',num:1,f:c=>money(c.limite||0)},
-        {t:'Saldo',num:1,f:c=>{const s=saldoCliente(c.id);
-          return s>0.5?'<b style="color:var(--bad)">'+money(s)+'</b>':'<span class="muted">—</span>';}},
-        {t:'',f:c=>'<button class="btn ghost sm" data-e="'+c.id+'">✎</button>'}
-      ],l,{empty:q?'Nada coincide con «'+esc(q)+'»':'Sin clientes',icon:'👥'})+'</div></div>');
-      enganchar(l.length,todos.length);
-      $$('[data-e]',$('#view')).forEach(b=>b.onclick=()=>edTercero('clientes',byId('clientes',b.dataset.e)));
-    } else {
-      const todos=S.proveedores, l=filtra(todos,q,[x=>x.nombre,x=>x.nit||'',x=>x.contacto||'',x=>x.telefono||'']);
-      $('#kbody').innerHTML=conBusca('<div class="card"><div class="bd p0">'+tbl([
-        {t:'Proveedor',f:c=>'<b>'+esc(c.nombre)+'</b>'},
-        {t:'NIT',f:c=>esc(c.nit||'—')},
-        {t:'Contacto',f:c=>esc(c.contacto||'—')},
-        {t:'Teléfono',f:c=>esc(c.telefono||'—')},
-        {t:'Compras',num:1,f:c=>S.compras.filter(x=>x.proveedorId===c.id&&x.estado!=='anulada').length},
-        {t:'Comprado',num:1,f:c=>money(sum(S.compras.filter(x=>x.proveedorId===c.id&&x.estado!=='anulada'),x=>x.total))},
-        {t:'Por pagar',num:1,f:c=>{const s=sum(cxp().filter(x=>x.proveedorId===c.id),saldoCompra);
-          return s>0.5?'<b style="color:var(--bad)">'+money(s)+'</b>':'<span class="muted">—</span>';}},
-        {t:'',f:c=>'<button class="btn ghost sm" data-e="'+c.id+'">✎</button>'}
-      ],l,{empty:q?'Nada coincide con «'+esc(q)+'»':'Sin proveedores',icon:'🚚'})+'</div></div>');
-      enganchar(l.length,todos.length);
-      $$('[data-e]',$('#view')).forEach(b=>b.onclick=()=>edTercero('proveedores',byId('proveedores',b.dataset.e)));
-    }
+    $$('[data-e]',$('#view')).forEach(b=>b.onclick=()=>{ const e=todos.find(x=>x.k===b.dataset.e); if(!e) return;
+      edTercero(e.cli?'clientes':'proveedores', e.cli||e.pro); });
   }
   paint();
 }
 function edTercero(coll,t){
   const esC=coll==='clientes';
   const ed=t||{id:uid(esC?'cl':'pr'),nombre:'',doc:'',nit:'',contacto:'',telefono:'',limite:0,activo:true};
-  modal({title:(t?'Editar ':'Nuevo ')+(esC?'cliente':'proveedor'),
-    body:'<div class="f" style="margin-bottom:10px"><label>'+(esC?'N° de documento':'NIT o documento')+' *</label>'+
+  const tw= t? byId(esC?'proveedores':'clientes',t.id) : null;
+  if(tw){ if(esC) ed.contacto=tw.contacto||''; else ed.limite=tw.limite||0; }
+  modal({title:(t?'Editar ':'Nuevo ')+'tercero',
+    body:'<div class="f" style="margin-bottom:10px"><label>N° de documento o NIT *</label>'+
         '<input id="d" value="'+esc((esC?ed.doc:ed.nit)||'')+'" placeholder="Obligatorio" style="font-weight:700"></div>'+
       '<div class="grid" style="grid-template-columns:1fr 1fr">'+
       '<div class="f"><label>Nombre / razón social *</label><input id="n" value="'+esc(ed.nombre)+'"></div>'+
       '<div class="f"><label>Teléfono</label><input id="t" value="'+esc(ed.telefono||'')+'"></div></div>'+
-      (esC? '<div class="f" style="margin-top:10px"><label>Cupo de crédito</label><input id="l" type="number" step="any" value="'+(ed.limite||0)+'"></div>'
-          : '<div class="f" style="margin-top:10px"><label>Contacto</label><input id="c" value="'+esc(ed.contacto||'')+'"></div>'),
+      '<div class="grid" style="grid-template-columns:1fr 1fr;margin-top:10px">'+
+        '<div class="f"><label>Contacto (persona)</label><input id="c" value="'+esc(ed.contacto||'')+'"></div>'+
+        '<div class="f"><label>Cupo de crédito (para venderle fiado)</label><input id="l" type="number" step="any" value="'+(ed.limite||0)+'"></div></div>'+
+      '<div class="hintx" style="margin-top:8px">Queda disponible en ventas, compras, cartera y tesorería.</div>',
     footer:(t&&puedeBorrar()?'<button class="btn danger" id="del">Eliminar</button>':'')+
       '<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="ok">Guardar</button>',
     onOpen:m=>{
       setTimeout(()=>{ const x=$('#d',m); if(x && !x.value) x.focus(); },60);
       $('#ok',m).onclick=()=>{ const doc=$('#d',m).value.trim();
         if(!docKey(doc)){ $('#d',m).focus(); return toast('El número de documento es obligatorio','warn'); }
-        const ya=terceroPorDoc(coll,doc,ed.id);
+        const ya=terceroPorDoc('clientes',doc,ed.id)||terceroPorDoc('proveedores',doc,ed.id);
         if(ya) return toast('Ese documento ya está creado: es de «'+ya.nombre+'»','bad',6000);
         ed.nombre=$('#n',m).value.trim(); if(!ed.nombre) return toast('Nombre requerido','warn');
-        if(esC){ ed.doc=$('#d',m).value.trim(); ed.limite=toN($('#l',m).value); }
-        else { ed.nit=$('#d',m).value.trim(); ed.contacto=$('#c',m).value.trim(); }
-        ed.telefono=$('#t',m).value.trim(); put(coll,ed); closeModal(); render(); toast('Guardado','ok'); };
-      if($('#del',m)) $('#del',m).onclick=()=>{ closeModal(); confirmar('¿Eliminar registro?',()=>{remove(coll,ed.id);render();},true); };
+        if(esC) ed.doc=doc; else ed.nit=doc;
+        ed.telefono=$('#t',m).value.trim(); put(coll,ed);
+        /* cupo y contacto, cada uno en su lado */
+        const cl=byId('clientes',ed.id), pv=byId('proveedores',ed.id);
+        if(cl){ cl.limite=toN($('#l',m).value); _terSync=true; try{ put('clientes',cl); } finally{ _terSync=false; } }
+        if(pv){ pv.contacto=$('#c',m).value.trim(); _terSync=true; try{ put('proveedores',pv); } finally{ _terSync=false; } }
+        closeModal(); render(); toast('Tercero guardado','ok'); };
+      if($('#del',m)) $('#del',m).onclick=()=>{ closeModal(); confirmar('¿Eliminar este tercero? Se quita de clientes y de proveedores.',()=>{remove(coll,ed.id);render();},true); };
     }});
 }
 
