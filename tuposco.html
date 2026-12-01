@@ -714,6 +714,137 @@ const nameOf=(c,id,f)=>{const o=byId(c,id);return o?(o.nombre||o[f||'nombre']):'
    Los proyectos se guardan en la configuración (viajan a la nube con ella). */
 const PROY_SIN='__sin';
 const PROY_COLORES=['#0f766e','#2563eb','#c2410c','#7c3aed','#be185d','#15803d','#b45309','#0e7490'];
+
+/* ===================== PROYECTOS BLINDADOS =====================
+   La lista de proyectos va dentro de la configuración, que viaja completa a la
+   nube. Si un equipo con una configuración vieja guardaba cualquier ajuste,
+   reemplazaba la lista en todos. Ahora:
+   · las listas se UNEN por id (nunca se pierde un proyecto; se desactiva, no se borra);
+   · este equipo guarda una copia de todos los proyectos que ha visto;
+   · si falta alguno, se repone y se vuelve a subir. */
+function unirProyectos(a,b){
+  const m={}, orden=[];
+  (a||[]).concat(b||[]).forEach(p=>{ if(!p||!p.id) return;
+    if(!m[p.id]){ m[p.id]=p; orden.push(p.id); }
+    else if(String(p.upd||'')>String(m[p.id].upd||'')) m[p.id]=p; });
+  return orden.map(id=>m[id]);
+}
+const claveCopiaProy=()=>'pos_proy_copia_'+String((S.cfg&&S.cfg.fbNegocio)||DBNAME);
+function copiaProyectos(){ try{ const o=JSON.parse(LSX.getItem(claveCopiaProy())||'[]');
+    if(Array.isArray(o)) return S.cfg.reinicio? [] : o;                       // copia vieja (antes de reiniciar)
+    return (o.reinicio||'')===(S.cfg.reinicio||'')? (o.l||[]) : []; }catch(e){ return []; } }
+let _protegiendo=false;
+function protegerProyectos(){
+  if(_protegiendo || !S || !S.cfg) return;
+  const actual=Array.isArray(S.cfg.proyectos)? S.cfg.proyectos : [];
+  const unida=unirProyectos(actual,copiaProyectos());
+  try{ LSX.setItem(claveCopiaProy(),JSON.stringify({reinicio:S.cfg.reinicio||'',l:unida})); }catch(e){}
+  if(unida.length>actual.length || JSON.stringify(unida)!==JSON.stringify(actual)){
+    const faltaban=unida.length-actual.length;
+    S.cfg.proyectos=unida;
+    if(faltaban>0){ _protegiendo=true; try{ saveCfg(); } finally{ _protegiendo=false; }
+      setTimeout(()=>toast('Se repusieron '+faltaban+' proyecto(s) que otro equipo había borrado de la lista','ok',7000),800); }
+  }
+}
+/* ids de proyecto que usan los datos pero ya no están en la lista */
+function proyectosHuerfanos(){
+  const usados={}, ver=(id,que)=>{ if(!id || id===PROY_SIN) return; const o=usados[id]=usados[id]||{id:id,prods:[],n:0}; o.n++; if(que && o.prods.length<6 && o.prods.indexOf(que)<0) o.prods.push(que); };
+  (S.productos||[]).forEach(p=>ver(p.proyectoId,p.nombre));
+  (S.ingredientes||[]).forEach(g=>ver(g.proyectoId,g.nombre));
+  (S.ventas||[]).forEach(v=>{ ver(v.proyectoId); (v.items||[]).forEach(i=>ver(i.proyectoId,i.nombre)); });
+  (S.compras||[]).forEach(c=>ver(c.proyectoId));
+  (S.movimientos||[]).forEach(m=>ver(m.proyectoId,m.concepto));
+  (S.otrosdocs||[]).forEach(d=>ver(d.proyectoId));
+  const lista=proyectosTodos();
+  return Object.values(usados).filter(o=>!lista.some(p=>p.id===o.id));
+}
+/* Lee un Excel ya subido (productos, inventario, compras o ventas) y saca el nombre
+   de cada proyecto: cada fila dice el producto (o la factura) y el nombre del proyecto,
+   y el producto sigue guardado con el id de su proyecto. Se cuenta por mayoría. */
+async function nombresProyectoDesdeExcel(f){
+  const hojas=await leerTabla(f), votos={};
+  const votar=(id,nom)=>{ if(!id||id===PROY_SIN||!nom) return; const v=votos[id]=votos[id]||{}; v[nom]=(v[nom]||0)+1; };
+  Object.keys(hojas).forEach(h=>{ const rows=hojas[h]||[]; if(rows.length<2) return;
+    const cab=rows[0].map(x=>normCab(x==null?'':String(x))), col=n=>cab.indexOf(n);
+    const cP=col('proyecto'); if(cP<0) return;
+    const cCod=col('codigo'), cProd=col('producto')>=0? col('producto') : col('nombre'), cFac=col('factura'), cDocP=col('proveedordocumento');
+    rows.slice(1).forEach(rw=>{ if(!rw) return; const nom=String(rw[cP]==null?'':rw[cP]).trim(); if(!nom) return;
+      const p=prodPorRef(cCod>=0? rw[cCod] : '', cProd>=0? rw[cProd] : '');
+      if(p){ votar(p.proyectoId,nom); const g=invDeProducto(p); if(g) votar(g.proyectoId,nom); }
+      if(cFac>=0 && rw[cFac]){ const fac=String(rw[cFac]).trim();
+        S.compras.filter(c=>String(c.factura||'').trim()===fac && (cDocP<0 || !rw[cDocP] || docKey(rw[cDocP])===docKey((byId('proveedores',c.proveedorId)||{}).nit))).forEach(c=>votar(c.proyectoId,nom));
+        S.ventas.filter(v=>String(v.facturaExterna||'').trim()===fac).forEach(v=>votar(v.proyectoId,nom)); }
+    }); });
+  const out={};
+  Object.keys(votos).forEach(id=>{ const v=votos[id]; out[id]=Object.keys(v).sort((a,b)=>v[b]-v[a])[0]; });
+  return out;            // {idProyecto: 'Nombre del Excel'}
+}
+function mRecuperarProyectos(){
+  const hu=proyectosHuerfanos(), nombres={};
+  modal({title:'🛟 Recuperar proyectos', size:'wide', focus:false,
+    body:'<div class="hintx" style="margin-bottom:10px">Tus productos, ventas, compras y movimientos siguen marcados con su proyecto; '+
+      'lo que se perdió fue la lista con los nombres. Escribe el nombre de cada uno (te muestro qué productos tiene para que lo reconozcas), '+
+      'o sácalos de un respaldo.</div>'+
+      '<div class="card" style="margin-bottom:12px;background:var(--panel2);border-color:var(--brand)"><div class="bd row wrap" style="gap:10px;align-items:center">'+
+        '<span style="flex:1;min-width:220px">📥 <b>Desde el Excel que subiste</b> (productos, inventario, compras o ventas con la columna «proyecto»). '+
+        'Saco el nombre exacto de cada proyecto según sus productos. Sirve también para renombrar los que quedaron como «Proyecto recuperado».</span>'+
+        '<button class="btn sm pri" id="rp_xl">Elegir Excel</button><input type="file" id="rp_xlf" accept=".xlsx,.csv" hidden></div></div>'+
+      '<div class="card" style="margin-bottom:12px;background:var(--panel2)"><div class="bd row wrap" style="gap:10px;align-items:center">'+
+        '<span style="flex:1;min-width:220px">💾 ¿Tienes un <b>respaldo .json</b> (se descarga solo al cerrar caja, o desde Ajustes ▸ Datos)? De ahí salen los nombres exactos. Solo se toman los proyectos; nada más cambia.</span>'+
+        '<button class="btn sm pri" id="rp_json">Elegir respaldo</button><input type="file" id="rp_file" accept=".json" hidden></div></div>'+
+      (hu.length? hu.map((o,i)=>'<div class="row wrap" style="gap:10px;padding:8px 0;border-bottom:1px dashed var(--line);align-items:center">'+
+          '<input type="color" data-rc="'+o.id+'" value="'+PROY_COLORES[i%PROY_COLORES.length]+'" style="width:40px;height:34px;padding:2px">'+
+          '<input data-rn="'+o.id+'" placeholder="Nombre del proyecto" style="flex:0 1 240px;font-weight:650">'+
+          '<span class="tiny muted" style="flex:1;min-width:200px">'+o.n+' registros · '+esc(o.prods.join(', ')||'sin productos')+'</span></div>').join('')
+        : '<div class="empty">No encontré registros con proyectos perdidos.</div>'),
+    footer:'<div class="spacer"></div><button class="btn" data-x>Cerrar</button>'+(hu.length? '<button class="btn pri" id="rp_ok">Recuperar</button>' : ''),
+    onOpen:m=>{
+      $('#rp_xl',m).onclick=()=>$('#rp_xlf',m).click();
+      $('#rp_xlf',m).onchange=async e=>{ const f=e.target.files[0]; if(!f) return; e.target.value='';
+        try{ const mapa=await nombresProyectoDesdeExcel(f), ids=Object.keys(mapa);
+          if(!ids.length) return toast('No encontré en ese Excel productos o facturas con su proyecto','warn',7000);
+          const cambios=ids.map(id=>({id:id, nuevo:mapa[id], actual:proyPorId(id)? proyPorId(id).nombre : ''})).filter(x=>x.actual!==x.nuevo);
+          if(!cambios.length) return toast('Los proyectos ya tienen los nombres de ese Excel','ok',6000);
+          closeModal();
+          modal({title:'📥 Nombres sacados del Excel', size:'wide',
+            body:'<div class="hintx" style="margin-bottom:8px">Así van a quedar. Los datos de cada proyecto no cambian, solo el nombre.</div>'+
+              cambios.map(x=>'<div class="tline"><span>'+(x.actual? esc(x.actual) : '<i class="muted">(perdido)</i>')+'</span><span class="v">➜ <b>'+esc(x.nuevo)+'</b></span></div>').join(''),
+            footer:'<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="rpx_ok">Poner estos nombres</button>',
+            onOpen:m2=>{ $('#rpx_ok',m2).onclick=()=>{
+              const l=proyectosTodos().map(p=>Object.assign({},p));
+              cambios.forEach((x,i)=>{ const p=l.find(y=>y.id===x.id);
+                if(p){ p.nombre=x.nuevo; p.upd=now(); }
+                else l.push({id:x.id,nombre:x.nuevo,color:PROY_COLORES[(l.length+i)%PROY_COLORES.length],activo:true,upd:now()}); });
+              /* si dos quedan con el mismo nombre (uno «recuperado» y otro creado después), se avisa */
+              S.cfg.proyectos=unirProyectos(l,[]); saveCfg(); closeModal(); render();
+              toast(cambios.length+' proyecto(s) quedaron con su nombre del Excel','ok',7000);
+              const dup=proyectosTodos().filter((p,i,a)=>a.findIndex(q=>normTxt(q.nombre)===normTxt(p.nombre))!==i);
+              if(dup.length) setTimeout(()=>toast('Ojo: hay proyectos con el mismo nombre ('+dup.map(p=>p.nombre).join(', ')+'). Desactiva el que esté vacío en Crear o editar proyectos.','warn',10000),600);
+              if(proyectosHuerfanos().length) setTimeout(mRecuperarProyectos,700); }; }});
+        }catch(er){ console.error(er); toast('No pude leer ese Excel: '+er.message,'bad',7000); } };
+      $('#rp_json',m).onclick=()=>$('#rp_file',m).click();
+      $('#rp_file',m).onchange=async e=>{ const f=e.target.files[0]; if(!f) return;
+        try{ const d=JSON.parse(await f.text()); const l=(d.cfg&&d.cfg.proyectos)||[];
+          if(!l.length) return toast('Ese respaldo no tiene proyectos','warn',6000);
+          const antes=proyectosTodos().length; S.cfg.proyectos=unirProyectos(proyectosTodos(),l); saveCfg();
+          closeModal(); render(); toast('Recuperados '+(proyectosTodos().length-antes)+' proyectos del respaldo','ok',7000);
+          if(proyectosHuerfanos().length) setTimeout(mRecuperarProyectos,500);
+        }catch(er){ toast('No pude leer ese archivo: '+er.message,'bad',6000); } };
+      $$('[data-rn]',m).forEach(x=>x.oninput=()=>{ nombres[x.dataset.rn]=x.value; });
+      if($('#rp_ok',m)) $('#rp_ok',m).onclick=()=>{
+        const nuevos=hu.map((o,i)=>({id:o.id, nombre:String(nombres[o.id]||'').trim()||('Proyecto recuperado '+(i+1)),
+          color:($('[data-rc="'+o.id+'"]',m)||{}).value||PROY_COLORES[i%PROY_COLORES.length], activo:true, upd:now()}));
+        S.cfg.proyectos=unirProyectos(proyectosTodos(),nuevos); saveCfg(); closeModal(); render();
+        toast(nuevos.length+' proyectos recuperados con todos sus datos','ok',7000); };
+    }});
+}
+function avisoProyectosHTML(){
+  if(!puedeEditar()) return '';
+  const hu=proyectosHuerfanos(); if(!hu.length) return '';
+  return '<div class="card" style="margin-bottom:14px;border-color:var(--warn)"><div class="bd row wrap" style="gap:10px;align-items:center">'+
+    '<span>⚠️ Hay <b>'+hu.length+' proyecto(s)</b> que tus datos usan pero ya no están en la lista (sus productos, ventas y movimientos siguen ahí).</span>'+
+    '<div class="spacer"></div><button class="btn pri sm" id="rp_btn">🛟 Recuperar proyectos</button></div></div>';
+}
 function proyectosTodos(){ return (S.cfg && Array.isArray(S.cfg.proyectos))? S.cfg.proyectos : []; }
 function proyectosLista(){ return proyectosTodos().filter(p=>p.activo!==false); }
 function hayProyectos(){ return proyectosLista().length>0; }
@@ -950,7 +1081,9 @@ function mProyectos(){
         if(vacio>=0){ if(proyPorId(l[vacio].id)) return toast('Ponle nombre a todos los proyectos','warn'); l.splice(vacio,1); }
         const nombres=l.map(p=>p.nombre.toLowerCase());
         if(nombres.some((n,i)=>n && nombres.indexOf(n)!==i)) return toast('Hay dos proyectos con el mismo nombre','warn');
-        S.cfg.proyectos=l.filter(p=>p.nombre); saveCfg(); closeModal(); render();
+        const ant=JSON.stringify(proyectosTodos().map(p=>[p.id,p.nombre,p.color,p.activo]));
+        l.forEach(p=>{ const v=proyPorId(p.id); if(!v || v.nombre!==p.nombre || v.color!==p.color || (v.activo!==false)!==(p.activo!==false)) p.upd=now(); });
+        S.cfg.proyectos=unirProyectos(l.filter(p=>p.nombre),[]); saveCfg(); closeModal(); render();
         toast('Proyectos guardados','ok');
       };
     }});
@@ -1310,7 +1443,12 @@ function aplicarRemoto(coll,o){
   if(coll==='config'){
     if(String(S.cfg.upd||'')>=String(o.upd||'')) return false;
     const local={}; CFG_LOCAL.forEach(k=> local[k]=S.cfg[k]);
+    const proyLoc=proyectosTodos(), catLoc=S.cfg.catsGasto||[], reiLoc=String(S.cfg.reinicio||''), reiRem=String(o.reinicio||'');
     S.cfg=Object.assign({},S.cfg,o,local); S.cfg.id='cfg';
+    if(reiRem>reiLoc){ /* el negocio se reinició en otro equipo: se acepta su lista tal cual */ }
+    else if(reiRem<reiLoc){ S.cfg.reinicio=reiLoc; S.cfg.proyectos=proyLoc; S.cfg.catsGasto=catLoc; }
+    else { S.cfg.proyectos=unirProyectos(Array.isArray(o.proyectos)? o.proyectos : [], proyLoc);
+      S.cfg.catsGasto=Array.from(new Set((o.catsGasto||[]).concat(catLoc))); }
     idbPut('config',S.cfg); applyCfg(); repararNombreNegocio(); return true;
   }
   if(!S[coll]) return false;
@@ -3372,7 +3510,7 @@ function mImportarModulo(lista,sel){
         const d=IMPORTADORES[k];
         if(d.caja && !cajaAbiertaAhora()){ closeModal(); return exigirCaja('subir ventas'); }
         let msg='', nn=(plan._nuevos||[]).length;
-        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
+        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); setTimeout(()=>vigilarSubida('Excel de '+d.titulo),300); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
         closeModal(); render(); toast('Listo · '+d.titulo+': '+msg,'ok',7000);
       };
     }});
@@ -3382,6 +3520,7 @@ function botonExcelHTML(){ return (IMP_POR_VISTA[S.view] && puedeEditar())? '<bu
 let _repAnt=false;
 function topact(html){
   if(!_repAnt && S.user && S.movimientos){ _repAnt=true;
+    try{ const hu=puedeEditar()? proyectosHuerfanos() : []; if(hu.length) setTimeout(()=>toast('Faltan '+hu.length+' proyecto(s) en la lista: entra a Panel de proyectos ▸ Recuperar proyectos','warn',9000),1500); }catch(e){}
     try{ const n=unificarTerceros(); if(n) setTimeout(()=>toast(n+' terceros quedaron disponibles para vender y comprar (un tercero sirve para todo)','ok',7000),1200); }catch(e){ console.error(e); } } $('#topact').innerHTML=html+botonExcelHTML();
   const b=$('#tb_xl'); if(b) b.onclick=()=>{ const l=IMP_POR_VISTA[S.view];
     let sel=null; if(S.view==='clientes'){ const on=$('#ktabs .tabs button.on'); if(on && on.dataset.t==='pro') sel='proveedores'; }
@@ -8941,9 +9080,20 @@ function disponibilidadHTML(cts,ing,egr,tras){
   const fila=c=>'<div class="tline" data-dct="'+c.id+'" style="cursor:pointer"><span>'+(c.tipo==='caja'?'💵 ':'🏦 ')+esc(c.n)+
       (c.tipo==='caja'? ' <span class="pill '+(c.abierta?'ok':'')+'" style="font-size:10px">'+(c.abierta?'abierta':'cerrada')+'</span>' : '')+'</span>'+
     '<span class="v mono"'+(c.saldo<-0.5?' style="color:var(--bad)"':'')+'>'+money(c.saldo)+'</span></div>';
-  const bloque=(tit,l,tot)=>'<div><b style="font-size:13px">'+tit+'</b><div style="margin-top:6px">'+
-    (l.length? l.map(fila).join('') : '<div class="tiny muted">No hay cuentas de este tipo</div>')+
-    '<div class="tline tot"><span><b>Total</b></span><span class="v mono"><b>'+money(tot)+'</b></span></div></div></div>';
+  const tarjeta=c=>{ const fuera=c.tipo==='caja'? movsFueraDeTurno(c.id).length : 0, ab=c.tipo==='caja'? turnoDeCaja(c.id) : null;
+    return '<div class="card" style="cursor:pointer;margin:0'+(c.saldo<-0.5?';border-color:var(--bad)':'')+'" data-dct="'+c.id+'"><div class="bd">'+
+      '<div class="row"><span style="font-size:20px">'+(c.tipo==='caja'?'💵':'🏦')+'</span>'+
+      '<div style="flex:1;min-width:0"><b>'+esc(c.n)+'</b><div class="tiny muted">'+(c.tipo==='caja'?'caja':'banco')+
+        (ab? ' · '+esc(nameOf('usuarios',ab.usuarioId)) : '')+'</div></div>'+
+      (c.tipo==='caja'? '<span class="pill '+(c.abierta?'ok':'warn')+'">'+(c.abierta?'abierta':'cerrada')+'</span>' : '')+'</div>'+
+      '<div style="font-size:21px;font-weight:750;margin-top:8px'+(c.saldo<-0.5?';color:var(--bad)':'')+'" class="mono">'+money(c.saldo)+'</div>'+
+      eq(c.saldo)+
+      (fuera? '<div class="tiny" style="color:var(--bad);margin-top:4px">⚠ '+fuera+' movimiento(s) con la caja cerrada</div>' : '')+
+      '<div class="tiny muted" style="margin-top:4px">Ver el recorrido →</div></div></div>'; };
+  const bloque=(tit,l,tot)=>'<div style="margin-top:14px"><div class="row" style="margin-bottom:8px"><b style="font-size:13px">'+tit+'</b><div class="spacer"></div>'+
+      '<span class="tiny muted">Total</span>&nbsp;<b class="mono">'+money(tot)+'</b></div>'+
+    (l.length? '<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">'+l.map(tarjeta).join('')+'</div>'
+      : '<div class="tiny muted">No hay cuentas de este tipo</div>')+'</div>';
   const pct=v=>D.total>0? num(Math.max(0,v)/D.total*100,0)+'%' : '—';
   return '<div class="card" style="margin-bottom:14px;border-top:4px solid var(--brand)"><div class="hd"><h3>💰 Disponibilidad de dinero</h3>'+
       '<div class="spacer"></div>'+
@@ -8954,8 +9104,8 @@ function disponibilidadHTML(cts,ing,egr,tras){
       '<div class="kpi acc-info"><div class="lb">🏦 En bancos</div><div class="vl">'+money(D.enBanco)+'</div><div class="df">'+D.bancos.length+' cuenta(s) · '+pct(D.enBanco)+'</div>'+eq(D.enBanco)+'</div>'+
       '<div class="kpi '+(D.neto>=0?'acc-ok':'acc-bad')+'"><div class="lb">Posición neta</div><div class="vl">'+money(D.neto)+'</div><div class="df">disponible + por cobrar − por pagar</div></div>'+
     '</div>'+
-    '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:14px">'+
-      bloque('💵 Cajas',D.cajas,D.enCaja)+bloque('🏦 Bancos',D.bancos,D.enBanco)+
+    bloque('💵 Cajas',D.cajas,D.enCaja)+bloque('🏦 Bancos',D.bancos,D.enBanco)+
+    '<div class="grid" style="grid-template-columns:minmax(260px,560px);gap:14px;margin-top:16px">'+
       '<div><b style="font-size:13px">📊 Compromisos</b><div style="margin-top:6px">'+
         '<div class="tline"><span>Disponible hoy</span><span class="v mono">'+money(D.total)+'</span></div>'+
         '<div class="tline"><span>+ Por cobrar <span class="tiny muted">(vence en 15 días: '+money(D.cobrar15)+')</span></span><span class="v mono">'+money(D.porCobrar)+'</span></div>'+
@@ -11662,24 +11812,28 @@ function viewProyectos(vw){
   let d1=todayISO().slice(0,8)+'01', d2=todayISO();
   if(_dashF){ d1=_dashF.d1; d2=_dashF.d2; }
   topact('');
+  const _av=avisoProyectosHTML();
+  setTimeout(()=>{ const b=document.getElementById('rp_btn'); if(b) b.onclick=mRecuperarProyectos; },0);
   if(!hayProyectos()){
-    vw.innerHTML='<div class="card"><div class="bd" style="text-align:center;padding:40px 20px">'+
+    vw.innerHTML=_av+'<div class="card"><div class="bd" style="text-align:center;padding:40px 20px">'+
       '<div style="font-size:42px">📂</div><h2 style="margin:8px 0 6px">Todavía no hay proyectos</h2>'+
       '<p class="hintx" style="max-width:520px;margin:0 auto 16px">Crea un proyecto por cada negocio que manejas aquí. '+
       'Después, en cada venta, compra, ingreso o egreso escoges a cuál va, y aquí ves el resumen de todos.</p>'+
-      (puedeEditar()? '<button class="btn pri lg" id="dp_new">➕ Crear proyectos</button>' : '<span class="pill">Los crea el administrador</span>')+
+      (puedeEditar()? '<button class="btn pri lg" id="dp_new">➕ Crear proyectos</button> <button class="btn lg" id="dp_rec0">🛟 Recuperar desde Excel o respaldo</button>' : '<span class="pill">Los crea el administrador</span>')+
       '</div></div>';
     if($('#dp_new')) $('#dp_new').onclick=mProyectos;
+    if($('#dp_rec0')) $('#dp_rec0').onclick=mRecuperarProyectos;
     return;
   }
-  vw.innerHTML='<div class="card" style="margin-bottom:14px"><div class="bd"><div class="row wrap" style="align-items:flex-end;gap:8px">'+
+  vw.innerHTML=_av+'<div class="card" style="margin-bottom:14px"><div class="bd"><div class="row wrap" style="align-items:flex-end;gap:8px">'+
       '<div class="f"><label>Desde</label><input type="date" id="dp1" value="'+d1+'"></div>'+
       '<div class="f"><label>Hasta</label><input type="date" id="dp2" value="'+d2+'"></div>'+
       '<button class="btn sm" data-dr="hoy">Hoy</button><button class="btn sm" data-dr="sem">7 días</button>'+
       '<button class="btn sm" data-dr="mes">Este mes</button><button class="btn sm" data-dr="ant">Mes pasado</button><button class="btn sm" data-dr="ano">Año</button>'+
-      '<div class="spacer"></div>'+(puedeEditar()? '<button class="btn sm pri" id="dp_adm">⚙️ Crear o editar proyectos</button>' : '')+
+      '<div class="spacer"></div>'+(puedeEditar()? '<button class="btn sm" id="dp_rec" title="Recuperar nombres desde el Excel que subiste o desde un respaldo">🛟 Recuperar nombres</button><button class="btn sm pri" id="dp_adm">⚙️ Crear o editar proyectos</button>' : '')+
     '</div></div></div><div id="dpbody"></div>';
   if($('#dp_adm')) $('#dp_adm').onclick=mProyectos;
+  if($('#dp_rec')) $('#dp_rec').onclick=mRecuperarProyectos;
   const set=(a,b)=>{ d1=a; d2=b; $('#dp1').value=a; $('#dp2').value=b; paint(); };
   $('#dp1').onchange=e=>{ d1=e.target.value||d1; paint(); };
   $('#dp2').onchange=e=>{ d2=e.target.value||d2; paint(); };
@@ -12359,9 +12513,9 @@ function viewAjustes(vw){
         '</div></div>'+
         '<div class="card"><div class="hd"><h3>Zona peligrosa</h3></div><div class="bd">'+
           '<p class="hintx">Estas acciones no se pueden deshacer.</p>'+
+          '<div class="row wrap" style="margin-bottom:10px"><button class="btn danger" id="d_cero">♻️ Dejar el negocio en cero (nube y todos los equipos)</button></div>'+
           '<div class="row wrap"><button class="btn" id="d_seed">Cargar datos de ejemplo</button>'+
-          '<button class="btn danger" id="d_mov">Borrar solo movimientos</button>'+
-          '<button class="btn danger" id="d_all">Borrar todo</button></div>'+
+          '<button class="btn" id="d_all" title="No toca la nube: al volver a entrar, todo se baja otra vez">Borrar solo la copia de este equipo</button></div>'+
         '</div></div></div>';
       if($('#d_salirp')) $('#d_salirp').onclick=salirModoPrueba;
       if($('#d_vuelto')) $('#d_vuelto').onclick=repararVueltos;
@@ -12393,12 +12547,8 @@ function viewAjustes(vw){
       $('#d_seed').onclick=()=>confirmar('¿Cargar el catálogo de ejemplo? Se agrega a lo que ya existe y crea tres usuarios de prueba.',
         ()=>{ seed(); render();
           toast('Catálogo de ejemplo cargado · usuarios admin@demo.com / cajero@demo.com / vendedor@demo.com, clave demo1234','ok',8000); });
-      $('#d_mov').onclick=()=>confirmar('¿Borrar ventas, compras, abonos, movimientos, turnos y ventas en espera?',()=>{
-        ['ventas','compras','abonos','movimientos','turnos','movinv','comandas'].forEach(k=>{
-          S[k].forEach(o=>idbDel(k,o.id)); S[k]=[]; });
-        S.turno=null; S.meta.cons={venta:0,compra:0}; saveMeta(); render(); toast('Movimientos borrados','ok');
-      },true);
-      $('#d_all').onclick=()=>confirmar('¿Borrar TODA la información de este dispositivo?',()=>{
+      if($('#d_cero')) $('#d_cero').onclick=mReiniciarNegocio;
+      $('#d_all').onclick=()=>confirmar('¿Borrar la copia de este equipo? La nube no se toca: al volver a entrar, todo se baja otra vez.',()=>{
         toast('Borrando…'); borrarTodoLocal();
       },true);
     }
@@ -13651,6 +13801,79 @@ async function mSinEspacio(){
     }});
 }
 
+
+/* ===================== SUBIDA A LA NUBE VIGILADA =====================
+   Después de subir algo grande (Excel, reinicio) se muestra cuánto falta por
+   llegar a Firebase hasta que quede todo arriba, y no se deja cerrar la página
+   mientras haya cambios pendientes. */
+let _vig=null;
+function vigilarSubida(titulo){
+  if(!S.cfg.fbOn || S.cfg.prueba) return;
+  clearInterval(_vig); let ini=S.outbox.length, quieto=0, ult=-1;
+  if(!ini) return;
+  toast('☁️ '+titulo+': subiendo '+ini+' registro(s) a la nube… no cierres la página','ok',5000);
+  flushOutbox();
+  _vig=setInterval(()=>{ const n=S.outbox.length;
+    if(!n){ clearInterval(_vig); toast('✅ '+titulo+': todo quedó guardado en la nube','ok',7000); return; }
+    if(n===ult) quieto++; else quieto=0; ult=n;
+    if(!syncing) flushOutbox();
+    if(quieto===20){ toast('⚠️ Quedan '+n+' registro(s) sin subir. Revisa el internet; se siguen intentando solos (Ajustes ▸ Nube).','warn',9000); }
+    if(quieto>200) clearInterval(_vig);
+  },1500);
+}
+window.addEventListener('beforeunload',e=>{ try{ if(S.cfg.fbOn && !S.cfg.prueba && S.outbox && S.outbox.length){ flushIDB&&flushIDB(); e.preventDefault(); e.returnValue='Hay cambios que todavía no han llegado a la nube.'; return e.returnValue; } }catch(er){} });
+
+/* ===================== DEJAR EL NEGOCIO EN CERO =====================
+   Borra la información del negocio EN LA NUBE (y en este equipo), para volver
+   a empezar. Los usuarios, el nombre, el logo y la licencia se conservan.
+   Antes de borrar se descarga un respaldo completo por si acaso. */
+const REINICIO_GRUPOS=[
+  {k:'mov', n:'Ventas, compras, caja, cartera, tesorería, abonos, turnos y kárdex', c:['ventas','compras','abonos','movimientos','turnos','movinv','capas','comandas','otrosdocs'], fijo:true},
+  {k:'prod',n:'Productos, categorías, inventario e imágenes de productos', c:['productos','categorias','ingredientes','imagenes','mesas']},
+  {k:'ter', n:'Terceros (clientes y proveedores)', c:['clientes','proveedores']},
+  {k:'cta', n:'Cajas y bancos (queda una «Caja general» en cero)', c:['cuentas']},
+  {k:'proy',n:'Proyectos, categorías de gasto y gastos fijos', c:[]}];
+function mReiniciarNegocio(){
+  if(!(S.user && (S.user.rol==='admin' || S.user._super))) return toast('Solo el administrador puede dejar el negocio en cero','warn');
+  if(S.cfg.prueba) return toast('Estás en modo prueba: sal de la prueba primero','warn');
+  const nom=nombreDelNegocio();
+  const cuenta=g=>g.c.reduce((t,k)=>t+(S[k]||[]).filter(o=>!(k==='imagenes'&&o.id==='logo')).length,0)+(g.k==='proy'? proyectosTodos().length : 0);
+  modal({title:'♻️ Dejar el negocio en cero', size:'wide', focus:false,
+    body:'<div class="card" style="border-color:var(--bad);margin-bottom:12px"><div class="bd">'+
+        '<b style="color:var(--bad)">Esto borra la información de «'+esc(nom)+'» en la nube y en todos los equipos.</b>'+
+        '<div class="hintx" style="margin-top:4px">Se conservan los usuarios, el nombre, el logo y la licencia. Antes de borrar se descarga un respaldo completo (.json) por si lo necesitas.</div></div></div>'+
+      '<b class="tiny">¿Qué borro?</b>'+
+      REINICIO_GRUPOS.map(g=>'<label class="row" style="gap:8px;padding:7px 0;border-bottom:1px dashed var(--line)"><input type="checkbox" data-rg="'+g.k+'" checked'+(g.fijo?' disabled':'')+'>'+
+        '<span style="flex:1">'+g.n+'</span><span class="tiny muted">'+num(cuenta(g),0)+' registros</span></label>').join('')+
+      '<div class="f" style="margin-top:12px;max-width:380px"><label>Para confirmar escribe <b>BORRAR</b></label><input id="rg_conf" autocomplete="off" style="font-weight:700"></div>'+
+      (!S.cfg.fbOn? '<div class="tiny" style="color:var(--warn);margin-top:8px">La nube está apagada en este equipo: solo se borrará aquí.</div>' :
+       !navigator.onLine? '<div class="tiny" style="color:var(--bad);margin-top:8px">No hay internet: conéctate antes de reiniciar para que el borrado llegue a la nube.</div>' : ''),
+    footer:'<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn danger" id="rg_ok">Borrar y empezar de cero</button>',
+    onOpen:m=>{ setTimeout(()=>$('#rg_conf',m).focus(),60);
+      $('#rg_ok',m).onclick=()=>{
+        if($('#rg_conf',m).value.trim().toUpperCase()!=='BORRAR') return toast('Escribe BORRAR para confirmar','warn');
+        if(S.cfg.fbOn && !navigator.onLine) return toast('Conéctate a internet primero','bad');
+        const sel=REINICIO_GRUPOS.filter(g=>g.fijo || ($('[data-rg="'+g.k+'"]',m)||{}).checked);
+        /* 1. respaldo */
+        try{ const cfg=Object.assign({},S.cfg); delete cfg.prueba; const d={version:1,fecha:now(),motivo:'antes de dejar en cero',cfg:cfg,meta:S.meta};
+          COLL.forEach(k=>d[k]=S[k]); const n=normTxt(nom).replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
+          download('respaldo_antes_de_reiniciar_'+(n||'negocio')+'_'+todayISO()+'.json',JSON.stringify(d),'application/json'); }catch(e){ console.warn(e); }
+        /* 2. borrar en la nube y aquí (cada borrado viaja a Firebase) */
+        let tot=0;
+        sel.forEach(g=>g.c.forEach(k=>{ (S[k]||[]).slice().forEach(o=>{ if(k==='imagenes' && o.id==='logo') return; remove(k,o.id); tot++; }); }));
+        if(sel.some(g=>g.k==='ter')) put('clientes',{id:'cl1',nombre:'Cliente ocasional',doc:'',telefono:'',limite:0,activo:true});
+        if(sel.some(g=>g.k==='cta') || !S.cuentas.length) put('cuentas',{id:uid('ct'),nombre:'Caja general',tipo:'caja',medio:'efectivo',saldoInicial:0,activo:true});
+        S.turno=null;
+        if(sel.some(g=>g.k==='proy')){ S.cfg.proyectos=[]; S.cfg.catsGasto=[]; S.cfg.gastosFijos=[]; ponerProyecto(''); }
+        S.cfg.reinicio=now();
+        try{ LSX.removeItem(claveCopiaProy()); }catch(e){}
+        S.meta.cons={venta:0,compra:0}; saveMeta(); saveCfg();
+        closeModal(); go('pos'); render();
+        toast('Negocio en cero: '+num(tot,0)+' registros borrados','ok',7000);
+        vigilarSubida('Borrado del negocio');
+      };
+    }});
+}
 function borrarTodoLocal(){
   ['pos_user','pos_fb','pos_perfil'].forEach(k=>{ try{ LSX.removeItem(k); }catch(e){} });
   try{ Object.keys(LSX).forEach(k=>{ if(k.indexOf('pos_')===0) LSX.removeItem(k); }); }catch(e){}
@@ -14177,6 +14400,7 @@ $('#btnrecalc').onclick=()=>recalcularTodo();
 $('#btntheme').onclick=()=>{ S.cfg.tema = S.cfg.tema==='dark'?'light':'dark'; saveCfg(); };
 
 function applyCfg(){
+  try{ protegerProyectos(); }catch(e){ console.error(e); }
   document.documentElement.setAttribute('data-theme', S.cfg.tema==='dark'?'dark':'light');
   $('#btntheme').textContent = S.cfg.tema==='dark'?'☀️':'🌙';
   $('#bizname').textContent = S.cfg.nombre||'Mi Negocio';
