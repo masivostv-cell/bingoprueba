@@ -822,7 +822,7 @@ function entrarProyecto(pid){
 function salirProyecto(ok){ if(!ok || !_PSW) return; Object.keys(_PSW).forEach(k=>{ S[k]=_PSW[k]; }); _PSW=null; _PSWID=''; }
 function conProyecto(pid,fn){ const ok=entrarProyecto(pid); try{ return fn(); } finally{ salirProyecto(ok); } }
 /* ingresos sueltos (no son ventas, ni cobros, ni préstamos) */
-function esOtroIngreso(m){ return m.tipo==='ingreso' && ['venta','cxc','cxp','compra'].indexOf(m.refTipo||'')<0 &&
+function esOtroIngreso(m){ return m.tipo==='ingreso' && !movEnCartera(m.id) && ['venta','cxc','cxp','compra'].indexOf(m.refTipo||'')<0 &&
   GASTO_FUERA.indexOf(m.categoria||'')<0 && !esCategoriaCartera(m.categoria); }
 /* números de un proyecto (o de todo el negocio con id '') en un período */
 function metricasProyecto(id,d1,d2){
@@ -1053,8 +1053,8 @@ function unificarTerceros(){
   let n=0;
   ['clientes','proveedores'].forEach(c=>{ const otro=c==='clientes'?'proveedores':'clientes';
     (S[c]||[]).slice().forEach(o=>{ const d=docTer(c,o); if(!docKey(d)) return;
-      if(!byId(otro,o.id) && !terceroPorDoc(otro,d)) n++;
-      sincronizarTercero(c,o); }); });
+      if(byId(otro,o.id) || terceroPorDoc(otro,d)) return;
+      n++; sincronizarTercero(c,o); }); });
   return n;
 }
 function putMany(coll,objs,opts){ objs.forEach(o=>put(coll,o,opts)); }
@@ -3252,13 +3252,42 @@ function crearDocCartera(tipoMov,valor,fecha,plazo,tid,tnom,concepto,cat,cuentaI
   return d;
 }
 /* Arregla lo que ya se subió antes como pago o ingreso suelto: si dice anticipo o préstamo, lo pasa a por cobrar / por pagar */
-function repararAnticipos(silencio){
-  const ms=S.movimientos.filter(m=>!m.refTipo && (m.tipo==='egreso'||m.tipo==='ingreso') && m.categoria!=='traslado' && esCarteraTexto(m.categoria,m.concepto));
+/* Los movimientos que ya existían NO se reescriben (reescribirlos con una copia
+   vieja de este equipo podía pisar correcciones hechas en otro equipo y descuadrar
+   una caja). Se crea el documento por cobrar/pagar y se liga al movimiento con movId. */
+let _mcK='', _mcS=new Set();
+function movEnCartera(id){
+  const L=S.otrosdocs||[], k=L.length+'|'+(L.length? (L[L.length-1].id+L[L.length-1].upd) : '');
+  if(k!==_mcK){ _mcK=k; _mcS=new Set(L.filter(d=>d.movId && d.estado!=='anulado').map(d=>d.movId)); }
+  return _mcS.has(id);
+}
+function anticiposSueltos(){ return S.movimientos.filter(m=>!m.refTipo && (m.tipo==='egreso'||m.tipo==='ingreso') && m.categoria!=='traslado' &&
+  esCarteraTexto(m.categoria,m.concepto) && !movEnCartera(m.id)); }
+function repararAnticipos(silencio,soloIds){
+  const ms=anticiposSueltos().filter(m=>!soloIds || soloIds.indexOf(m.id)>=0);
   if(!ms.length) return 0;
   ms.forEach(m=>{ const cat= esCategoriaCartera(m.categoria)? m.categoria : (/prest/.test(normTxt(m.categoria+' '+m.concepto))? 'préstamo' : 'anticipo');
-    crearDocCartera(m.tipo,m.monto,dISO(m.fecha),30,m.terceroId,m.terceroNombre,m.concepto,cat,m.cuentaId,m.proyectoId,'Pasado a cartera: venía como '+(m.tipo==='egreso'?'pago':'ingreso')+' suelto',m); });
+    const esCxc=m.tipo==='egreso', tipo=esCxc?'cxc':'cxp', f=dISO(m.fecha);
+    const d={id:uid('od'), no:nextNo(tipo, esCxc?'PC-':'PP-'), tipo:tipo, esOtro:true, fecha:f, terceroId:m.terceroId||'', terceroNombre:m.terceroNombre||'Sin tercero',
+      concepto:m.concepto||(esCxc?'Anticipo / préstamo dado':'Anticipo / préstamo recibido'), total:round(m.monto,2), vence:dateAdd(f,30), estado:'pendiente',
+      categoria:cat, cuentaId:m.cuentaId||'', movId:m.id, medioPago:'', nota:'Pasado a cartera: venía como '+(esCxc?'pago':'ingreso')+' suelto', usuarioId:S.user?S.user.id:''};
+    if(m.proyectoId) d.proyectoId=m.proyectoId;
+    put('otrosdocs',d); });
   if(!silencio) setTimeout(()=>toast('Se pasaron '+ms.length+' anticipos o préstamos que estaban como pagos o ingresos sueltos a Por cobrar / Por pagar','ok',9000),900);
   return ms.length;
+}
+function mPasarAnticipos(){
+  const sl=anticiposSueltos(), sel={}; sl.forEach(m=>sel[m.id]=true);
+  modal({title:'Pasar anticipos y préstamos a cartera', size:'wide',
+    body:'<div class="hintx" style="margin-bottom:10px">Cada uno queda como documento en Por cobrar (si fue un pago) o Por pagar (si fue un ingreso). '+
+      '<b>La caja no cambia</b>: solo deja de contar como gasto o ingreso.</div>'+
+      sl.map(m=>'<label class="row" style="gap:8px;padding:6px 0;border-bottom:1px dashed var(--line)"><input type="checkbox" data-pa="'+m.id+'" checked>'+
+        '<span style="flex:1">'+fdate(m.fecha)+' · '+esc(m.concepto||m.categoria)+' · '+esc(nameOf('cuentas',m.cuentaId))+(m.terceroNombre? ' · '+esc(m.terceroNombre) : '')+'</span>'+
+        '<b>'+(m.tipo==='egreso'?'➜ Por cobrar ':'➜ Por pagar ')+money(m.monto)+'</b></label>').join(''),
+    footer:'<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="paok">Pasar los marcados</button>',
+    onOpen:m=>{ $$('[data-pa]',m).forEach(c=>c.onchange=()=>{ sel[c.dataset.pa]=c.checked; });
+      $('#paok',m).onclick=()=>{ const ids=Object.keys(sel).filter(k=>sel[k]); const n=repararAnticipos(true,ids); closeModal(); render();
+        toast(n+' pasados a cartera (la caja no cambió)','ok',6000); }; }});
 }
 function importarDocs(tipo,l){
   const esC=tipo==='cxc';
@@ -3343,7 +3372,7 @@ function mImportarModulo(lista,sel){
         const d=IMPORTADORES[k];
         if(d.caja && !cajaAbiertaAhora()){ closeModal(); return exigirCaja('subir ventas'); }
         let msg='', nn=(plan._nuevos||[]).length;
-        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); repararAnticipos(true); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
+        try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
         closeModal(); render(); toast('Listo · '+d.titulo+': '+msg,'ok',7000);
       };
     }});
@@ -3352,7 +3381,7 @@ function botonExcelHTML(){ return (IMP_POR_VISTA[S.view] && puedeEditar())? '<bu
 
 let _repAnt=false;
 function topact(html){
-  if(!_repAnt && S.user && S.movimientos){ _repAnt=true; try{ repararAnticipos(); }catch(e){ console.error(e); }
+  if(!_repAnt && S.user && S.movimientos){ _repAnt=true;
     try{ const n=unificarTerceros(); if(n) setTimeout(()=>toast(n+' terceros quedaron disponibles para vender y comprar (un tercero sirve para todo)','ok',7000),1200); }catch(e){ console.error(e); } } $('#topact').innerHTML=html+botonExcelHTML();
   const b=$('#tb_xl'); if(b) b.onclick=()=>{ const l=IMP_POR_VISTA[S.view];
     let sel=null; if(S.view==='clientes'){ const on=$('#ktabs .tabs button.on'); if(on && on.dataset.t==='pro') sel='proveedores'; }
@@ -8336,6 +8365,11 @@ function viewTesoreria(vw,fijo){
     $$('#ttabs .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
     $$('#ttabs .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
     if(tab==='cxp'){ viewCartera($('#tbody'),'cxp'); return; }
+    if(!fijo && puedeEditar()){ const sl=anticiposSueltos(); if(sl.length){
+      const av=document.createElement('div'); av.className='card'; av.style.cssText='margin-bottom:12px;border-color:var(--warn)';
+      av.innerHTML='<div class="bd row wrap" style="gap:10px;align-items:center"><span>⚠️ Hay <b>'+sl.length+'</b> pago(s) o ingreso(s) que dicen anticipo o préstamo y están como sueltos.</span>'+
+        '<div class="spacer"></div><button class="btn sm pri" id="pasaant">Revisar y pasar a cartera</button></div>';
+      $('#tbody').before(av); $('#pasaant').onclick=()=>mPasarAnticipos(); } }
     if(tab==='resumen'){
       const cts=S.cuentas.filter(c=>c.activo!==false);
       const hoy=todayISO(), mh=S.movimientos.filter(m=>dISO(m.fecha)===hoy);
@@ -8958,6 +8992,72 @@ function htmlDisponibilidad(cts){
     '<h3>Resumen</h3><table>'+tr('Total disponible (cajas + bancos)',money(D.total),1)+tr('+ Por cobrar',money(D.porCobrar))+
     tr('− Por pagar',money(D.porPagar))+tr('Por pagar que vence en 15 días',money(D.pagar15))+tr('= Posición neta',money(D.neto),1)+'</table></body></html>';
 }
+
+/* ===================== REVISAR DESCUADRE DE UNA CAJA =====================
+   Compara cada cierre con lo que el sistema calcula HOY para ese mismo momento
+   y muestra los movimientos que se crearon o cambiaron DESPUÉS del cierre con
+   fecha de antes (son los que mueven una caja que ya estaba cuadrada). */
+function saldoHasta(cid,ts){ const c=byId('cuentas',cid); if(!c) return 0; let s=Number(c.saldoInicial)||0;
+  S.movimientos.forEach(m=>{ if(m.cuentaId===cid && String(m.fecha)<=String(ts)) s+= m.tipo==='ingreso'? m.monto : -m.monto; }); return round(s,2); }
+function mRevisarDescuadre(cidIni){
+  const cts=S.cuentas.filter(c=>c.activo!==false && c.tipo==='caja');
+  if(!cts.length) return toast('No hay cajas','warn');
+  let cid=cidIni && byId('cuentas',cidIni)? cidIni : (S.turno&&S.turno.cuentaId)||cts[0].id;
+  modal({title:'🔎 Revisar descuadre de caja', size:'xl',
+    body:'<div class="f" style="max-width:340px;margin-bottom:12px"><label>Caja</label><select id="rdc">'+
+      cts.map(c=>'<option value="'+c.id+'"'+(c.id===cid?' selected':'')+'>💵 '+esc(c.nombre)+'</option>').join('')+'</select></div><div id="rdb"></div>',
+    footer:'<div class="spacer"></div><button class="btn pri" data-x>Cerrar</button>',
+    onOpen:m=>{
+      $('#rdc',m).onchange=e=>{ cid=e.target.value; pinta(); };
+      function pinta(){
+        const tur=S.turnos.filter(t=>t.estado==='cerrado' && t.cierre && (t.cuentaId===cid || (!t.cuentaId && cid===cts[0].id)))
+          .sort((a,b)=>String(b.cierre).localeCompare(String(a.cierre)));
+        const filas=tur.slice(0,20).map(t=>{ const hoy=saldoHasta(cid,t.cierre), dif=round(hoy-(Number(t.contado)||0),2);
+          return {t:t, hoy:hoy, dif:dif}; });
+        const ult=filas[0];
+        /* movimientos con fecha de antes de un cierre, pero creados o cambiados después de ese cierre */
+        const cierres=tur.map(t=>t.cierre).sort();
+        const sosp=S.movimientos.filter(mv=>mv.cuentaId===cid && mv.upd).filter(mv=>{
+          const c=cierres.find(x=>String(x)>=String(mv.fecha));            // primer cierre que ya incluía ese movimiento
+          return c && String(mv.upd)>String(c) && !(mv.refTipo==='cierre');
+        }).sort((a,b)=>String(b.upd).localeCompare(String(a.upd)));
+        const docRep=mv=>(S.otrosdocs||[]).find(d=>(d.movId===mv.id || (mv.refId===d.id && /Pasado a cartera/.test(d.nota||''))));
+        const fila=mv=>{ const d=docRep(mv), tu=mv.turnoId? byId('turnos',mv.turnoId) : null;
+          return '<tr><td>'+fdate(mv.fecha,true)+(tu? '<div class="tiny muted">turno de '+esc(nameOf('usuarios',tu.usuarioId))+'</div>' : '')+'</td>'+
+            '<td>'+esc(mv.concepto||mv.categoria||'Movimiento')+(d? '<div class="tiny" style="color:var(--warn)">Lo tocó la reparación automática de anticipos ('+esc(d.no)+'). Si ya lo habías borrado o corregido, la reparación lo devolvió.</div>' : '')+
+              (mv.importado? '<div class="tiny muted">subido desde Excel</div>' : '')+'</td>'+
+            '<td class="tiny">'+fdate(mv.upd,true)+'</td>'+
+            '<td class="num" style="color:var('+(mv.tipo==='ingreso'?'--ok':'--bad')+')"><b>'+(mv.tipo==='ingreso'?'+':'−')+money(mv.monto)+'</b></td>'+
+            '<td><div class="row" style="gap:4px;justify-content:flex-end"><button class="btn sm" data-rde="'+mv.id+'">✎ Corregir</button>'+
+            '<button class="btn danger sm" data-rdx="'+mv.id+'">Quitar</button></div></td></tr>'; };
+        $('#rdb',m).innerHTML=
+          (ult? '<div class="card" style="margin-bottom:12px;border-color:'+(Math.abs(ult.dif)<1?'var(--ok)':'var(--bad)')+'"><div class="bd">'+
+            '<b>Último cierre: '+fdate(ult.t.cierre,true)+' · '+esc(nameOf('usuarios',ult.t.usuarioId))+'</b>'+
+            '<div class="tline" style="margin-top:6px"><span>Se contó al cerrar</span><span class="v">'+money(ult.t.contado)+'</span></div>'+
+            '<div class="tline"><span>Lo que el sistema dice HOY que había en ese momento</span><span class="v">'+money(ult.hoy)+'</span></div>'+
+            '<div class="tline tot"><span>Diferencia</span><span class="v" style="color:var('+(Math.abs(ult.dif)<1?'--ok':'--bad')+')">'+money(ult.dif)+'</span></div>'+
+            (Math.abs(ult.dif)<1? '<div class="tiny" style="color:var(--ok)">✔ Ese cierre sigue cuadrado.</div>'
+              : '<div class="tiny" style="color:var(--bad)">Después de cerrar se agregó, cambió o volvió a aparecer un movimiento con fecha de antes del cierre. Míralo en la lista de abajo.</div>')+
+            '<div class="tline" style="margin-top:6px"><span>Saldo actual de la caja</span><span class="v">'+money(saldoCuenta(cid))+'</span></div>'+
+          '</div></div>' : '<div class="hintx" style="margin-bottom:12px">Esta caja todavía no tiene cierres.</div>')+
+          (filas.length>1? '<h3 style="font-size:13px;margin:8px 0 4px">Cierres de esta caja</h3><div class="tblwrap"><table class="tbl"><thead><tr><th>Cierre</th><th>Cajero</th><th class="num">Contado</th><th class="num">El sistema dice hoy</th><th class="num">Diferencia</th></tr></thead><tbody>'+
+            filas.map(x=>'<tr><td>'+fdate(x.t.cierre,true)+'</td><td>'+esc(nameOf('usuarios',x.t.usuarioId))+'</td><td class="num">'+money(x.t.contado)+'</td><td class="num">'+money(x.hoy)+'</td>'+
+              '<td class="num"><b style="color:var('+(Math.abs(x.dif)<1?'--ok':'--bad')+')">'+money(x.dif)+'</b></td></tr>').join('')+'</tbody></table></div>' : '')+
+          '<h3 style="font-size:13px;margin:14px 0 4px">Movimientos cambiados o agregados después de un cierre ('+sosp.length+')</h3>'+
+          (sosp.length? '<div class="tblwrap"><table class="tbl"><thead><tr><th>Fecha del movimiento</th><th>Concepto</th><th>Se cambió el</th><th class="num">Valor</th><th></th></tr></thead><tbody>'+
+              sosp.map(fila).join('')+'</tbody></table></div>'+
+              '<div class="hintx" style="margin-top:6px">Estos son los únicos que pueden mover una caja ya cerrada. Si alguno no debía estar (o tiene otro valor), quítalo o corrígelo y vuelve a mirar la diferencia.</div>'
+            : '<div class="empty">No hay movimientos cambiados después de los cierres.</div>');
+        $$('[data-rde]',m).forEach(b=>b.onclick=()=>{ const mv=byId('movimientos',b.dataset.rde); closeModal(); edMovimiento(mv); });
+        $$('[data-rdx]',m).forEach(b=>b.onclick=()=>{ const mv=byId('movimientos',b.dataset.rdx); if(!mv) return;
+          confirmar('¿Quitar «'+(mv.concepto||'movimiento')+'» por '+money(mv.monto)+'? La caja cambia en '+(mv.tipo==='ingreso'?'−':'+')+money(mv.monto)+'.',()=>{
+            const d=docRep(mv);
+            if(d && !(S.abonos||[]).some(a=>a.docId===d.id)) remove('otrosdocs',d.id);
+            remove('movimientos',mv.id); toast('Movimiento quitado','ok'); render(); setTimeout(()=>mRevisarDescuadre(cid),80); },true); });
+      }
+      pinta();
+    }});
+}
 function viewCaja(vw){
   const cts=S.cuentas.filter(c=>c.activo!==false)
     .sort((a,b)=> a.tipo===b.tipo? String(a.nombre).localeCompare(String(b.nombre)) : (a.tipo==='caja'?-1:1));
@@ -8967,7 +9067,7 @@ function viewCaja(vw){
                          : '<button class="btn pri sm" id="tabrir">Abrir caja</button>')
                      : '')+
          (esMovil()? '' : '<button class="btn sm" id="tmov">+ Movimiento</button>')+
-         (puedeEditar()? '<button class="btn sm" id="tcts">🏦 Cajas y bancos</button>':''));
+         (puedeEditar()? '<button class="btn sm" id="tcts">🏦 Cajas y bancos</button><button class="btn sm" id="tdesc">🔎 Revisar descuadre</button>':''));
   vw.innerHTML='<div id="ctabs"></div><div id="cbody"></div>';
   const tabs=[['resumen','📋 Resumen']]
     .concat(cts.map(c=>[c.id,(c.tipo==='caja'?'💵 ':'🏦 ')+c.nombre]))
@@ -8977,6 +9077,7 @@ function viewCaja(vw){
   if($('#tcerrar')) $('#tcerrar').onclick=mCerrarCaja;
   if($('#tmov')) $('#tmov').onclick=mMovimiento;
   if($('#tcts')) $('#tcts').onclick=mCuentas;
+  if($('#tdesc')) $('#tdesc').onclick=()=>mRevisarDescuadre(_cajaTab!=='resumen'&&_cajaTab!=='cierres'? _cajaTab : null);
   pinta();
 
   function pinta(){
@@ -10335,7 +10436,7 @@ function mResumenVentas(d1,d2){
 const GASTO_FUERA=['compra','proveedores','traslado','anulacion','venta','cartera',
   'ajuste de caja','prestamos','obligaciones'];
 /* Un anticipo o un préstamo tampoco es gasto: queda como cuenta por cobrar */
-function esGasto(m){ return m.tipo==='egreso' && GASTO_FUERA.indexOf(m.categoria||'')<0
+function esGasto(m){ return m.tipo==='egreso' && !movEnCartera(m.id) && GASTO_FUERA.indexOf(m.categoria||'')<0
   && !esCategoriaCartera(m.categoria) && m.refTipo!=='cxc' && m.refTipo!=='cxp'; }
 
 /* ========================= GASTOS FIJOS =========================
