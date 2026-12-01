@@ -1370,7 +1370,9 @@ async function dejarPulsoInicial(){
 }
 function enqueue(entidad,op,payload){
   if(S.cfg.prueba) return;                      // en modo prueba NADA sale del equipo
-  if(!S.cfg.fbOn) return;                       // en modo local la cola no crece
+  if(!S.cfg.fbOn && !S.cfg.fbNegocio) return;   // modo local de verdad: la cola no crece
+  /* si el negocio es de la nube pero este equipo tiene la nube apagada o sin sesión,
+     los cambios SÍ se guardan en la cola y suben apenas se conecte */
   if(entidad==='config') payload=cfgParaNube();
   const item={id:uid('q'),ts:now(),entidad:entidad,op:op,payload:payload,intentos:0,error:''};
   S.outbox.push(item); idbPut('outbox',item);
@@ -1650,7 +1652,8 @@ function paintSync(){
   el.className='';
   if(S.cfg.prueba){ el.classList.add('pend'); tx.textContent='🧪 Prueba'; return; }
   if(!navigator.onLine){ el.classList.add('pend'); tx.textContent='📴 Sin internet'+(n?' · '+n+' por subir':''); return; }
-  if(!S.cfg.fbOn){ el.classList.add('off'); tx.textContent = 'Local'; }
+  if(!S.cfg.fbOn && S.cfg.fbNegocio){ el.classList.add('err'); tx.textContent='⚠ Nube apagada'+(n?' · '+n+' sin subir':''); }
+  else if(!S.cfg.fbOn){ el.classList.add('off'); tx.textContent = 'Local'; }
   else if(!FB.listo()){ el.classList.add('err'); tx.textContent='Sin sesión'+(n?' · '+n:''); }
   else if(syncing||pulling){ el.classList.add('busy'); tx.textContent= syncing?'Enviando…':'Recibiendo…'; }
   else if(syncErr && n){ el.classList.add('err'); tx.textContent='Error · '+n; }
@@ -3331,21 +3334,24 @@ const IMPORTADORES={
       '   · "plazo_dias" es opcional (30 si va vacío). Si no pones documento ni nombre del tercero, queda como "Sin tercero" para completarlo después.'],
     leer:o=>{ const tx=String(o.tipo||''), cart=esCarteraTexto(o.tipo,o.categoria,o.concepto);
       const tp= /pag|egres|gast|salid|dad[oa]|entregad|hech[oa]|prest[eé]/i.test(tx)? 'egreso' : /ingres|cobr|entrad|recib/i.test(tx)? 'ingreso' : cart? 'egreso' : null;
-      if(!tp) return 'el tipo debe ser pago o ingreso'; if(!o.cuenta) return 'falta la cuenta'; const c=cuentaImp(o.cuenta,'efectivo');
+      let tp2=tp; if(!tp2 && !String(o.tipo||'').trim() && String(o.categoria||'').trim()) tp2='egreso';      // con categoría y sin tipo = gasto
+      if(!tp2) return 'el tipo debe ser pago (gasto) o ingreso';
+      const c= o.cuenta? cuentaImp(o.cuenta,'efectivo') : byId('cuentas',cuentaDeMedio('efectivo'));
+      if(!c) return 'falta la cuenta (no hay cajas creadas)';
       if(!(toN(o.valor)>0)) return 'falta el valor'; const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
       const py=proyImp(o.proyecto);
       let ter=null, tobj=null;
       /* en anticipos/préstamos: quien te debe = cliente, a quien le debes = proveedor (al revés que en pagos normales) */
-      const collNuevo= cart? (tp==='egreso'?'clientes':'proveedores') : (tp==='egreso'?'proveedores':'clientes');
+      const collNuevo= cart? (tp2==='egreso'?'clientes':'proveedores') : (tp2==='egreso'?'proveedores':'clientes');
       if(docKey(o.tercero_documento)){ const pv=terceroPorDoc('proveedores',o.tercero_documento), cl=pv? null : terceroPorDoc('clientes',o.tercero_documento);
         tobj= pv||cl||pendTercero(collNuevo,o.tercero_documento,o.tercero); }
       else if(o.tercero){ tobj=buscaPorNombre('proveedores',o.tercero)||buscaPorNombre('clientes',o.tercero)||null; }
       if(tobj) ter={tipo: (tobj.nit!==undefined)? 'proveedor' : 'cliente', o:tobj};
       const nomSuelto= !tobj? (String(o.tercero||'').trim()||'Sin tercero') : '';
-      const cat= cart && !esCategoriaCartera(o.categoria)? (/prest/i.test(normTxt(o.tipo+' '+o.categoria+' '+o.concepto))? 'préstamo' : 'anticipo') : normTxt(o.categoria||'otros');
+      const cat= cart && !esCategoriaCartera(o.categoria)? (/prest/i.test(normTxt(o.tipo+' '+o.categoria+' '+o.concepto))? 'préstamo' : 'anticipo') : (()=>{ const t=String(o.categoria||'').trim(); if(!t) return 'otros'; const ya=categoriasGasto().find(c=>normTxt(c.nombre)===normTxt(t)); return ya? ya.nombre : t.toLowerCase(); })();
       /* ¿abona a una deuda al revés que ya existe con ese tercero? */
       let abona=null;
-      if(cart){ const opuesto= tp==='egreso'? 'cxp' : 'cxc', mio= tp==='egreso'? 'cxc' : 'cxp', tid=ter? ter.tipo+':'+ter.o.id : '';
+      if(cart){ const opuesto= tp2==='egreso'? 'cxp' : 'cxc', mio= tp2==='egreso'? 'cxc' : 'cxp', tid=ter? ter.tipo+':'+ter.o.id : '';
         const kd= tobj? tobj.id : 'n:'+normTxt(nomSuelto), D=_NUEVOS.deudas[kd]=_NUEVOS.deudas[kd]||{cxc:0,cxp:0};
         const reales=docsCarteraTer(opuesto,tid,nomSuelto);
         let disp=round(sum(reales,saldoDoc)+D[opuesto],2), v=toN(o.valor);
@@ -3353,11 +3359,13 @@ const IMPORTADORES={
           D[opuesto]=round(Math.max(0,D[opuesto]-Math.max(0,usa-sum(reales,saldoDoc))),2); v=round(v-usa,2); }
         D[mio]=round(D[mio]+v,2); }
       const quien= tobj? tobj.nombre : (cart? nomSuelto : '');
-      return {tipo:tp, c:c, _t3:tobj, plazo:toN(o.plazo_dias)||30, valor:toN(o.valor), fecha:f||todayISO(), concepto:o.concepto||'', categoria:cat, cart:cart, abona:abona,
+      return {tipo:tp2, c:c, _t3:tobj, plazo:toN(o.plazo_dias)||30, valor:toN(o.valor), fecha:f||todayISO(), concepto:o.concepto||'', categoria:cat, cart:cart, abona:abona,
         ter:ter, nomSuelto:nomSuelto, proyecto:py||'',
-        _t:(cart? (abona? (tp==='egreso'?'Abona a lo que le debes':'Cobra lo que te debe')+' ('+abona.join(', ')+')' : (tp==='egreso'?'➜ Por cobrar':'➜ Por pagar')+' ('+cat+')')
-                 : (tp==='egreso'?'Pago':'Ingreso'))+(quien? ' · '+quien : '')+(o.concepto? ' · '+o.concepto : '')+' · '+money(toN(o.valor))}; },
-    aplicar:l=>{ let nd=0, na=0; l.forEach(x=>{ const tid=x.ter? x.ter.tipo+':'+x.ter.o.id : '', tnom=x.ter? x.ter.o.nombre : x.nomSuelto;
+        _cta0:!o.cuenta, _t:(!o.cuenta? '['+c.nombre+'] ' : '')+(cart? (abona? (tp2==='egreso'?'Abona a lo que le debes':'Cobra lo que te debe')+' ('+abona.join(', ')+')' : (tp2==='egreso'?'➜ Por cobrar':'➜ Por pagar')+' ('+cat+')')
+                 : (tp2==='egreso'?'Gasto'+(cat&&cat!=='otros'? ' ('+cat+')' : ''):'Ingreso'))+(quien? ' · '+quien : '')+(o.concepto? ' · '+o.concepto : '')+' · '+money(toN(o.valor))}; },
+    aplicar:l=>{ let nd=0, na=0;
+      l.forEach(x=>{ if(!x.cart && x.tipo==='egreso' && x.categoria && x.categoria!=='otros') try{ crearCategoriaGasto(x.categoria); }catch(e){} });
+      l.forEach(x=>{ const tid=x.ter? x.ter.tipo+':'+x.ter.o.id : '', tnom=x.ter? x.ter.o.nombre : x.nomSuelto;
         if(x.cart){
           let resto=round(x.valor,2);
           { docsCarteraTer(x.tipo==='egreso'?'cxp':'cxc',tid,x.nomSuelto).forEach(d=>{ if(resto<=0.004) return; const v=Math.min(resto,saldoDoc(d)); if(v<=0.004) return;
@@ -3441,27 +3449,47 @@ function importarDocs(tipo,l){
   return l.length+' documentos cargados';
 }
 IMPORTADORES.dex={titulo:'Registros de DEX', archivo:'modelo_dex', hoja:'DEX',
-  campos:['fecha','proyecto','valor_recibido_banco','valor_legalizado_dex','numero_dex','banco','nota'], oblig:['proyecto'],
-  ej:[['2026-11-05','Exportación café',25000000,0,'','Bancolombia','Consignación cliente EE.UU.'],
-      ['2026-11-20','Exportación café',0,20000000,'DEX 6000123456','','Legalización parcial']],
-  notas:['Una fila por consignación o por legalización. Puedes poner los dos valores en la misma fila.',
-    'El proyecto se busca por nombre; si no existe, se crea.','El saldo por legalizar se calcula solo (valor total facturado − legalizado). El valor total se sube con el modelo «Valor total por proyecto».'],
-  leer:o=>{ if(!o.proyecto) return 'falta el proyecto'; const r=toN(o.valor_recibido_banco), l=toN(o.valor_legalizado_dex);
-    if(!(r>0) && !(l>0)) return 'falta el valor recibido o el legalizado'; const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
-    return {py:proyImp(o.proyecto), fecha:f||todayISO(), r:r, l:l, no:String(o.numero_dex||'').trim(), banco:String(o.banco||'').trim(), nota:String(o.nota||'').trim(),
-      _t:o.proyecto+' · '+(r? 'recibido '+money(r) : '')+(r&&l?' · ':'')+(l? 'legalizado '+money(l) : '')}; },
-  aplicar:l=>{ l.forEach(x=>put('dex',{id:uid('dx'),tipo:'mov',fecha:x.fecha,proyectoId:x.py,recibido:round(x.r,2),legalizado:round(x.l,2),
+  campos:['fecha','proyecto','recibido_usd','recibido_tasa','recibido_pesos','legalizado_usd','legalizado_tasa','legalizado_pesos','numero_dex','banco','nota'],
+  alias:['valor_recibido_banco','valor_legalizado_dex'], oblig:['proyecto'],
+  ej:[['2026-11-05','Exportación café',10000,4000,'',0,'','','','Bancolombia','Consignación cliente EE.UU.'],
+      ['2026-11-20','Exportación café','','','',8000,'',32800000,'DEX 6000123456','','Legalización parcial (la tasa sale sola)']],
+  notas:['Una fila por consignación o por legalización. Puedes llenar las dos partes en la misma fila.',
+    'De cada parte (recibido y legalizado) escribe dos de los tres: dólares, tasa, pesos. El tercero se calcula solo.',
+    'El proyecto se busca por nombre; si no existe, se crea. El valor total se sube con el modelo «Valor total por proyecto».'],
+  leer:o=>{ if(!o.proyecto) return 'falta el proyecto';
+    const R=trioCalc(toN(o.recibido_usd),toN(o.recibido_tasa),toN(o.recibido_pesos)||toN(o.valor_recibido_banco));
+    const L=trioCalc(toN(o.legalizado_usd),toN(o.legalizado_tasa),toN(o.legalizado_pesos)||toN(o.valor_legalizado_dex));
+    if(!(R.c>0) && !(L.c>0)) return (R.u>0||L.u>0)? 'tiene dólares pero falta la tasa o los pesos' : 'falta el valor recibido o el legalizado';
+    if((R.u>0 && !(R.c>0)) || (L.u>0 && !(L.c>0))) return 'tiene dólares pero falta la tasa o los pesos';
+    const f=fechaExcel(o.fecha); if(f===null) return 'no entiendo la fecha «'+o.fecha+'»';
+    return {py:proyImp(o.proyecto), fecha:f||todayISO(), R:R, L:L, no:String(o.numero_dex||'').trim(), banco:String(o.banco||'').trim(), nota:String(o.nota||'').trim(),
+      _t:o.proyecto+(R.c>0? ' · recibido '+(R.u? fUsd(R.u)+' = ' : '')+money(R.c) : '')+(L.c>0? ' · legalizado '+(L.u? fUsd(L.u)+' = ' : '')+money(L.c) : '')}; },
+  aplicar:l=>{ l.forEach(x=>put('dex',{id:uid('dx'),tipo:'mov',fecha:x.fecha,proyectoId:x.py,
+      recibido:x.R.c, recibidoUsd:x.R.u, tasaRec:x.R.u>0&&x.R.c>0? round(x.R.c/x.R.u,4) : 0,
+      legalizado:x.L.c, legalizadoUsd:x.L.u, tasaLeg:x.L.u>0&&x.L.c>0? round(x.L.c/x.L.u,4) : 0,
       noDex:x.no,banco:x.banco,nota:x.nota,creado:now(),usuarioId:S.user?S.user.id:'',importado:true})); return l.length+' registros de DEX cargados'; }};
 IMPORTADORES.dextotal={titulo:'Valor total por proyecto (DEX)', archivo:'modelo_dex_valor_total', hoja:'Totales',
-  campos:['proyecto','valor_total_facturado'], oblig:['proyecto','valor_total_facturado'],
-  ej:[['Exportación café',120000000],['Exportación flores',80000000]],
-  notas:['Si el proyecto ya tiene valor total, se reemplaza por el de esta fila.','El proyecto se busca por nombre; si no existe, se crea.'],
-  leer:o=>{ if(!o.proyecto) return 'falta el proyecto'; const v=toN(o.valor_total_facturado); if(!(v>=0)) return 'falta el valor';
-    return {py:proyImp(o.proyecto), v:v, _t:o.proyecto+' · '+money(v)}; },
-  aplicar:l=>{ l.forEach(x=>{ const t=byId('dex','dt_'+x.py); put('dex',Object.assign(t||{id:'dt_'+x.py,tipo:'total',proyectoId:x.py},{valor:round(x.v,2)})); });
+  campos:['proyecto','total_usd','tasa','total_pesos'], alias:['valor_total_facturado'], oblig:['proyecto'],
+  ej:[['Exportación café',30000,4000,''],['Exportación flores',20000,'',82000000]],
+  notas:['Escribe dos de los tres: dólares, tasa, pesos. El tercero se calcula solo.','Si el proyecto ya tiene valor total, se reemplaza.','El proyecto se busca por nombre; si no existe, se crea.'],
+  leer:o=>{ if(!o.proyecto) return 'falta el proyecto';
+    const v=trioCalc(toN(o.total_usd),toN(o.tasa),toN(o.total_pesos)||toN(o.valor_total_facturado));
+    if(!(v.c>0)) return v.u>0? 'tiene dólares pero falta la tasa o los pesos' : 'falta el valor';
+    return {py:proyImp(o.proyecto), v:v, _t:o.proyecto+' · '+(v.u? fUsd(v.u)+' × '+fTasa(v.t)+' = ' : '')+money(v.c)}; },
+  aplicar:l=>{ l.forEach(x=>{ const t=byId('dex','dt_'+x.py);
+      put('dex',Object.assign(t||{id:'dt_'+x.py,tipo:'total',proyectoId:x.py},{valor:x.v.c, usd:x.v.u, tasa:x.v.u>0? round(x.v.c/x.v.u,4) : 0})); });
     return l.length+' valores totales guardados'; }};
-const IMP_POR_VISTA={dex:['dex','dextotal'], productos:['productos'], inventario:['inventario'], compras:['compras'], ventas:['ventas'],
-  clientes:['clientes','proveedores'], cartera:['cxc','ventas'], tesoreria:['movimientos','cxp','compras']};
+IMPORTADORES.gastos=Object.assign({},IMPORTADORES.movimientos,{titulo:'Gastos', archivo:'modelo_gastos', hoja:'Gastos',
+  campos:['fecha','categoria','valor','concepto','cuenta','tercero_documento','tercero','proyecto'], alias:[], oblig:['categoria','valor'],
+  ej:[['2026-11-03','arriendo',800000,'Arriendo local noviembre','Caja general','79123456','Don Pedro',''],
+      ['2026-11-05','servicios',120000,'Luz','Bancolombia','','',''],
+      ['2026-11-07','transporte',15000,'Taxi','','','','Tecnología']],
+  notas:['Cada fila es un GASTO (sale plata de la cuenta y cuenta en la utilidad según su categoría).',
+    '"cuenta" vacía = la caja de efectivo. Si la cuenta no existe, se crea.','Si la categoría es nueva, se agrega a la lista de categorías.',
+    'El tercero se busca por documento; si no existe, se crea. Si la categoría o el concepto dicen anticipo o préstamo, va a Por cobrar.'],
+  leer:o=>IMPORTADORES.movimientos.leer(Object.assign({tipo:'pago',plazo_dias:''},o))});
+const IMP_POR_VISTA={dex:['dex','dextotal'], reportes:['gastos'], productos:['productos'], inventario:['inventario'], compras:['compras'], ventas:['ventas'],
+  clientes:['clientes','proveedores'], cartera:['cxc','ventas'], tesoreria:['gastos','movimientos','cxp','compras']};
 function descargarModelo(k){
   const d=IMPORTADORES[k];
   exportarExcel(d.archivo,[
@@ -3503,12 +3531,12 @@ function mImportarModulo(lista,sel){
           const nom=Object.keys(hojas).find(h=>normCab(h)===normCab(d.hoja)) || Object.keys(hojas).find(h=>normCab(h)!=='instrucciones') || Object.keys(hojas)[0];
           const rows=(hojas[nom]||[]);
           if(rows.length<2) throw new Error('la hoja no tiene filas');
-          const mp=mapaCab(rows[0],d.campos);
+          const mp=mapaCab(rows[0],d.campos.concat(d.alias||[]));
           const faltan=d.oblig.filter(c=>mp[c]===undefined);
           if(faltan.length) throw new Error('faltan las columnas: '+faltan.join(', ')+'. Usa el modelo.');
           const ok=[], mal=[];
           rows.slice(1).forEach((r,i)=>{ if(!r || !r.some(x=>String(x==null?'':x).trim()!=='')) return;
-            const o={}; d.campos.forEach(c=>{ const v=mp[c]!==undefined? r[mp[c]] : ''; o[c]= v==null? '' : (typeof v==='string'? v.trim() : v); });
+            const o={}; d.campos.concat(d.alias||[]).forEach(c=>{ const v=mp[c]!==undefined? r[mp[c]] : ''; o[c]= v==null? '' : (typeof v==='string'? v.trim() : v); });
             let x; try{ x=d.leer(o); }catch(er){ x='error: '+er.message; }
             if(typeof x==='string') mal.push({fila:i+2,msg:x}); else { x._fila=i+2; x._g=d.agrupar? d.agrupar(o) : ''; ok.push(x); } });
           plan= d.agrupar? Object.values(ok.reduce((a,x)=>{ (a[x._g]=a[x._g]||[]).push(x); return a; },{})) : ok;
@@ -3536,7 +3564,11 @@ function mImportarModulo(lista,sel){
         if(d.caja && !cajaAbiertaAhora()){ closeModal(); return exigirCaja('subir ventas'); }
         let msg='', nn=(plan._nuevos||[]).length;
         try{ crearNuevos(plan._nuevos||[]); msg=d.aplicar(plan); setTimeout(()=>vigilarSubida('Excel de '+d.titulo),300); if(nn) msg+=' · '+nn+' registros nuevos creados'; }catch(er){ console.error(er); return toast('Se detuvo la carga: '+er.message,'bad',8000); }
-        closeModal(); render(); toast('Listo · '+d.titulo+': '+msg,'ok',7000);
+        closeModal();
+        if(k==='gastos'||k==='movimientos'){ const fs=plan.map(x=>x.fecha).filter(Boolean).sort();
+          if(fs.length){ _tesRango={d1:fs[0].slice(0,10), d2:fs[fs.length-1].slice(0,10)>todayISO()? fs[fs.length-1].slice(0,10) : todayISO()}; _tesTab='egr'; S.view='tesoreria'; }
+          msg+=fs.length? ' · fechas del '+fdate(fs[0])+' al '+fdate(fs[fs.length-1]) : ''; }
+        render(); toast('Listo · '+d.titulo+': '+msg,'ok',9000);
       };
     }});
 }
@@ -7793,36 +7825,74 @@ function mAjuste(gid){
 
 /* ============================== COMPRAS =============================== */
 /* ===================== DEX · DOCUMENTOS DE EXPORTACIÓN =====================
-   Por cada proyecto se pone el VALOR TOTAL FACTURADO. Luego se registran las
-   consignaciones (valor recibido en banco) y lo que se ha legalizado en DEX.
-   El sistema lleva el SALDO POR LEGALIZAR = total facturado − legalizado acumulado,
-   registro por registro, y también cuánto se ha recibido sin legalizar.
-   Todo vive en la colección «dex» (viaja a Firebase como lo demás):
-     · {id:'dt_<proyecto>', tipo:'total', proyectoId, valor}
-     · {id, tipo:'mov', fecha, proyectoId, recibido, legalizado, noDex, banco, nota} */
+   Por cada proyecto: VALOR TOTAL FACTURADO en dólares y en pesos (con su tasa).
+   Cada registro lleva lo RECIBIDO EN BANCO y/o lo LEGALIZADO EN DEX, cada uno en
+   dólares, tasa y pesos: se escriben dos de los tres y el tercero sale solo.
+   SALDO POR LEGALIZAR = valor total facturado − legalizado acumulado (en USD y en $).
+   Colección «dex» (viaja a Firebase):
+     · {id:'dt_<proyecto>', tipo:'total', proyectoId, valor(pesos), usd, tasa}
+     · {id, tipo:'mov', fecha, proyectoId, recibido, recibidoUsd, tasaRec, legalizado, legalizadoUsd, tasaLeg, noDex, banco, nota} */
 let _dexF={py:'', q:''};
+function trioCalc(u,t,c){ u=Number(u)||0; t=Number(t)||0; c=Number(c)||0;
+  if(u>0 && t>0 && !(c>0)) c=u*t; else if(u>0 && c>0 && !(t>0)) t=c/u; else if(t>0 && c>0 && !(u>0)) u=c/t;
+  return {u:round(u,2), t:round(t,4), c:round(c,2)}; }
+function fTasa(t){ return t? '$ '+num(t,2) : '—'; }
 function dexTotales(){ return S.dex.filter(d=>d.tipo==='total'); }
 function dexMovs(){ return S.dex.filter(d=>d.tipo==='mov'); }
-function dexTotalDe(pid){ const t=byId('dex','dt_'+pid); return t? Number(t.valor)||0 : 0; }
+function dexTot(pid){ const t=byId('dex','dt_'+pid)||{}; return {c:Number(t.valor)||0, u:Number(t.usd)||0, t:Number(t.tasa)||0}; }
+function dexTotalDe(pid){ return dexTot(pid).c; }
 function facturadoSistema(pid){ return round(sum(S.ventas.filter(v=>v.estado!=='anulada'),v=>(Number(v.total)||0)*parteVenta(v,pid)),2); }
 function dexProyectos(){
   const ids=new Set(dexTotales().map(t=>t.proyectoId)); dexMovs().forEach(m=>ids.add(m.proyectoId));
   proyectosLista().forEach(p=>ids.add(p.id));
   return [...ids].filter(id=>id).map(id=>{
-    const ms=dexMovs().filter(m=>m.proyectoId===id);
-    const total=dexTotalDe(id), rec=round(sum(ms,m=>Number(m.recibido)||0),2), leg=round(sum(ms,m=>Number(m.legalizado)||0),2);
-    return {id:id, nombre:nombreProyecto(id), color:colorProyecto(id), total:total, recibido:rec, legalizado:leg, n:ms.length,
-      saldo:total>0? round(total-leg,2) : 0, sinLegalizar:round(rec-leg,2), porRecibir:round(total-rec,2), pct: total>0? Math.min(100,leg/total*100) : 0,
+    const ms=dexMovs().filter(m=>m.proyectoId===id), T=dexTot(id);
+    const S_=k=>round(sum(ms,m=>Number(m[k])||0),2);
+    const rec=S_('recibido'), leg=S_('legalizado'), recU=S_('recibidoUsd'), legU=S_('legalizadoUsd');
+    return {id:id, nombre:nombreProyecto(id), color:colorProyecto(id), total:T.c, totalUsd:T.u, tasa:T.t,
+      recibido:rec, legalizado:leg, recibidoUsd:recU, legalizadoUsd:legU, n:ms.length,
+      saldo:T.c>0? round(T.c-leg,2) : 0, saldoUsd:T.u>0? round(T.u-legU,2) : 0,
+      sinLegalizar:round(rec-leg,2), sinLegalizarUsd:round(recU-legU,2),
+      tasaRec: recU>0? round(rec/recU,4) : 0, tasaLeg: legU>0? round(leg/legU,4) : 0,
+      pct: T.u>0? Math.min(100,legU/T.u*100) : (T.c>0? Math.min(100,leg/T.c*100) : 0),
       activo:!proyPorId(id) || proyPorId(id).activo!==false};
-  }).filter(x=>x.activo || x.n || x.total).sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre)));
+  }).filter(x=>x.activo || x.n || x.total || x.totalUsd).sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre)));
 }
-/* movimientos con su saldo corrido, por proyecto */
 function dexConSaldo(){
   const acc={};
   return dexMovs().slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)) || String(a.creado||a.upd||'').localeCompare(String(b.creado||b.upd||'')))
-    .map(m=>{ const a=acc[m.proyectoId]=acc[m.proyectoId]||{rec:0,leg:0};
-      a.rec+=Number(m.recibido)||0; a.leg+=Number(m.legalizado)||0; const tot=dexTotalDe(m.proyectoId);
-      return Object.assign({},m,{_rec:round(a.rec,2), _leg:round(a.leg,2), _saldo: tot>0? round(tot-a.leg,2) : null, _sinLeg:round(a.rec-a.leg,2)}); });
+    .map(m=>{ const a=acc[m.proyectoId]=acc[m.proyectoId]||{leg:0,legU:0};
+      a.leg+=Number(m.legalizado)||0; a.legU+=Number(m.legalizadoUsd)||0; const T=dexTot(m.proyectoId);
+      return Object.assign({},m,{_saldo: T.c>0? round(T.c-a.leg,2) : null, _saldoUsd: T.u>0? round(T.u-a.legU,2) : null}); });
+}
+/* «US$ 10.000 · $ 40.000.000» */
+function dosMon(usd,cop,tasa){
+  if(!(usd>0) && !(cop>0)) return '<span class="muted">—</span>';
+  return (usd>0? '<b>'+fUsd(usd)+'</b>' : '')+(usd>0&&cop>0? '<div>' : '')+(cop>0? money(cop) : '')+(usd>0&&cop>0? '</div>' : '')+
+    (tasa>0? '<div class="tiny muted">tasa '+fTasa(tasa)+'</div>' : '');
+}
+/* tres casillas: dólares, tasa, pesos. Se escriben dos y la tercera sale sola */
+function trioHTML(p,v,titulo){ v=v||{};
+  const inp=(k,lb,val,ph)=>'<div class="f"><label>'+lb+'</label><input id="'+p+'_'+k+'" type="number" step="any" min="0" inputmode="decimal" value="'+(val>0? val : '')+'" placeholder="'+ph+'" style="font-weight:700;text-align:right"></div>';
+  return (titulo? '<div class="row" style="margin:12px 0 4px"><b class="tiny">'+titulo+'</b><div class="spacer"></div><span class="tiny muted" id="'+p+'_hint"></span></div>' : '')+
+    '<div class="grid" style="grid-template-columns:1fr 1fr 1.2fr;gap:8px">'+inp('u','Dólares (USD)',v.u,'US$ 0')+inp('t','Tasa ($ por USD)',v.t,'0')+inp('c','Pesos',v.c,'$ 0')+'</div>';
+}
+function trioBind(m,p,cb){
+  const el=k=>$('#'+p+'_'+k,m), val=k=>toN(el(k).value), tiene=k=>el(k).value!=='' && val(k)>0;
+  let orden=[];
+  const pon=(k,x)=>{ el(k).value= x>0? round(x,k==='t'?4:2) : ''; el(k).style.background='var(--brand-soft)'; setTimeout(()=>el(k).style.background='',600); };
+  const calc=k=>{ orden=[k].concat(orden.filter(x=>x!==k && tiene(x))).slice(0,2);
+    let obj=['u','t','c'].find(x=>orden.indexOf(x)<0);
+    if(orden.length<2){ const otros=['u','t','c'].filter(x=>x!==k && tiene(x));
+      obj= otros.length===1? ['u','t','c'].find(x=>x!==k && x!==otros[0]) : otros.length===2? (k==='c'? 'u' : 'c') : null; }
+    if(obj==='c' && tiene('u') && tiene('t')) pon('c',val('u')*val('t'));
+    else if(obj==='t' && tiene('u') && tiene('c')) pon('t',val('c')/val('u'));
+    else if(obj==='u' && tiene('t') && tiene('c')) pon('u',val('c')/val('t'));
+    const h=$('#'+p+'_hint',m); if(h) h.textContent= obj? 'calculo '+({u:'los dólares',t:'la tasa',c:'los pesos'})[obj] : '';
+    cb&&cb(); };
+  ['u','t','c'].forEach(k=>{ el(k).oninput=()=>calc(k); });
+  return {get:()=>trioCalc(val('u'),val('t'),val('c')), set:o=>{ ['u','t','c'].forEach(k=>{ el(k).value= o[k]>0? o[k] : ''; }); orden=[]; },
+    tasa:t=>{ if(!el('t').value && t>0){ el('t').value=round(t,4); } } };
 }
 function viewDex(vw){
   if(!_dexF.py && proyActual() && proyActual()!==PROY_SIN) _dexF.py=proyActual();
@@ -7839,42 +7909,46 @@ function viewDex(vw){
   const P=dexProyectos(), filtro=_dexF.py;
   const vis= filtro? P.filter(p=>p.id===filtro) : P;
   const T=k=>round(sum(vis,p=>p[k]),2);
+  const lin=(lb,u,c,t,col)=>'<div class="tline"><span>'+lb+'</span><span class="v mono" style="text-align:right'+(col?';color:'+col:'')+'">'+
+    (u>0? fUsd(u)+'<br>' : '')+(c>0||!(u>0)? money(c) : '')+(t>0? '<div class="tiny muted">tasa '+fTasa(t)+'</div>' : '')+'</span></div>';
   const tarjeta=p=>'<div class="card" style="margin:0;border-top:4px solid '+p.color+';cursor:pointer" data-dxp="'+p.id+'"><div class="bd">'+
       '<div class="row"><b style="flex:1;color:'+p.color+'">'+esc(p.nombre)+'</b><button class="btn ghost sm" data-dxt="'+p.id+'" title="Valor total facturado">✎ Total</button></div>'+
-      '<div class="tline"><span>Valor total facturado</span><span class="v mono">'+(p.total? money(p.total) : '<span style="color:var(--warn)">sin poner</span>')+'</span></div>'+
-      '<div class="tline"><span>Recibido en banco</span><span class="v mono">'+money(p.recibido)+'</span></div>'+
-      '<div class="tline"><span>Legalizado en DEX</span><span class="v mono">'+money(p.legalizado)+'</span></div>'+
-      '<div class="tline tot"><span><b>Saldo por legalizar</b></span><span class="v mono"><b style="color:var('+(p.saldo>0.5?'--bad':'--ok')+')">'+(p.total? money(p.saldo) : '—')+'</b></span></div>'+
+      (p.total||p.totalUsd? lin('Valor total facturado',p.totalUsd,p.total,p.tasa) : '<div class="tline"><span>Valor total facturado</span><span class="v" style="color:var(--warn)">sin poner</span></div>')+
+      lin('Recibido en banco',p.recibidoUsd,p.recibido,p.tasaRec)+
+      lin('Legalizado en DEX',p.legalizadoUsd,p.legalizado,p.tasaLeg)+
+      '<div class="tline tot"><span><b>Saldo por legalizar</b></span><span class="v mono" style="text-align:right;color:var('+((p.saldo>0.5||p.saldoUsd>0.005)?'--bad':'--ok')+')"><b>'+
+        (p.total||p.totalUsd? (p.totalUsd? fUsd(p.saldoUsd)+'<br>' : '')+(p.total? money(p.saldo) : '') : '—')+'</b></span></div>'+
       '<div style="background:var(--line2);height:8px;border-radius:5px;margin:8px 0 4px;overflow:hidden"><div style="height:100%;width:'+p.pct.toFixed(1)+'%;background:'+p.color+'"></div></div>'+
-      '<div class="tiny muted">'+(p.total? num(p.pct,1)+'% legalizado' : 'Pon el valor total para ver el avance')+
-        (p.sinLegalizar>0.5? ' · <span style="color:var(--warn)">recibido sin DEX: '+money(p.sinLegalizar)+'</span>' : '')+'</div>'+
+      '<div class="tiny muted">'+(p.total||p.totalUsd? num(p.pct,1)+'% legalizado' : 'Pon el valor total para ver el avance')+
+        ((p.sinLegalizar>0.5||p.sinLegalizarUsd>0.005)? ' · <span style="color:var(--warn)">recibido sin DEX: '+(p.sinLegalizarUsd>0.005? fUsd(p.sinLegalizarUsd)+' · ' : '')+money(p.sinLegalizar)+'</span>' : '')+'</div>'+
     '</div></div>';
   const movs=dexConSaldo().filter(m=>!filtro || m.proyectoId===filtro)
-    .filter(m=>!_dexF.q || filtra([m],_dexF.q,[x=>x.noDex||'',x=>x.banco||'',x=>x.nota||'',x=>nombreProyecto(x.proyectoId),x=>String(x.recibido||''),x=>String(x.legalizado||'')]).length)
+    .filter(m=>!_dexF.q || filtra([m],_dexF.q,[x=>x.noDex||'',x=>x.banco||'',x=>x.nota||'',x=>nombreProyecto(x.proyectoId),x=>String(x.recibido||''),x=>String(x.legalizado||''),x=>String(x.recibidoUsd||''),x=>String(x.legalizadoUsd||'')]).length)
     .reverse();
-  vw.innerHTML='<div class="hintx" style="margin-bottom:10px">Por cada proyecto: valor total facturado, lo recibido en banco y lo legalizado en DEX. '+
+  const kU=(u,c)=>(u>0? fUsd(u)+'<div style="font-size:14px;font-weight:600;opacity:.8">'+money(c)+'</div>' : money(c));
+  vw.innerHTML='<div class="hintx" style="margin-bottom:10px">Por cada proyecto: valor total facturado, lo recibido en banco y lo legalizado en DEX, en dólares y en pesos. '+
       '<b>Saldo por legalizar = valor total facturado − legalizado en DEX.</b></div>'+
     '<div class="kpis" style="margin-bottom:14px">'+
-      kpi('Valor total facturado',money(T('total')),vis.length+' proyecto(s)','brand')+
-      kpi('Recibido en banco',money(T('recibido')),'consignaciones','info')+
-      kpi('Legalizado en DEX',money(T('legalizado')),T('total')? num(T('legalizado')/T('total')*100,1)+'% del total' : '','ok')+
-      kpi('Saldo por legalizar',money(T('saldo')),T('sinLegalizar')>0.5? 'recibido sin DEX: '+money(T('sinLegalizar')) : '',T('saldo')>0.5?'bad':'ok')+
+      kpi('Valor total facturado',kU(T('totalUsd'),T('total')),vis.length+' proyecto(s)','brand')+
+      kpi('Recibido en banco',kU(T('recibidoUsd'),T('recibido')),'consignaciones','info')+
+      kpi('Legalizado en DEX',kU(T('legalizadoUsd'),T('legalizado')),T('totalUsd')? num(T('legalizadoUsd')/T('totalUsd')*100,1)+'% del total' : (T('total')? num(T('legalizado')/T('total')*100,1)+'% del total' : ''),'ok')+
+      kpi('Saldo por legalizar',kU(T('saldoUsd'),T('saldo')),(T('sinLegalizar')>0.5? 'recibido sin DEX: '+money(T('sinLegalizar')) : ''),(T('saldo')>0.5||T('saldoUsd')>0.005)?'bad':'ok')+
     '</div>'+
     '<div class="row wrap" style="gap:8px;margin-bottom:10px;align-items:center"><b class="tiny">Proyecto:</b>'+
       '<button class="btn sm'+(!filtro?' pri':'')+'" data-dxf="">Todos</button>'+
       P.map(p=>'<button class="btn sm'+(filtro===p.id?' pri':'')+'" data-dxf="'+p.id+'">'+esc(p.nombre)+'</button>').join('')+'</div>'+
-    '<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-bottom:16px">'+
+    '<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px;margin-bottom:16px">'+
       (vis.length? vis.map(tarjeta).join('') : '<div class="empty">No hay proyectos</div>')+'</div>'+
     '<div class="card"><div class="hd"><h3>Registros de DEX y consignaciones</h3><div class="spacer"></div>'+
       '<input id="dx_q" placeholder="🔍 Buscar N° DEX, banco, nota…" value="'+esc(_dexF.q)+'" style="max-width:260px"></div><div class="bd p0">'+
     tbl([
       {t:'Fecha',f:m=>fdate(m.fecha)},
       {t:'Proyecto',f:m=>pillProyecto(m.proyectoId)},
-      {t:'Vl recibido banco',num:1,f:m=>m.recibido? money(m.recibido) : '<span class="muted">—</span>'},
-      {t:'Vl legalizado en DEX',num:1,f:m=>m.legalizado? '<b>'+money(m.legalizado)+'</b>' : '<span class="muted">—</span>'},
+      {t:'Vl recibido banco',num:1,f:m=>dosMon(m.recibidoUsd,m.recibido,m.tasaRec)},
+      {t:'Vl legalizado en DEX',num:1,f:m=>dosMon(m.legalizadoUsd,m.legalizado,m.tasaLeg)},
       {t:'N° DEX',f:m=>esc(m.noDex||'—')+(m.banco? '<div class="tiny muted">'+esc(m.banco)+'</div>' : '')},
-      {t:'Saldo por legalizar',num:1,f:m=> m._saldo==null? '<span class="tiny muted">falta el total</span>' :
-        '<b style="color:var('+(m._saldo>0.5?'--bad':'--ok')+')">'+money(m._saldo)+'</b>'},
+      {t:'Saldo por legalizar',num:1,f:m=> (m._saldo==null && m._saldoUsd==null)? '<span class="tiny muted">falta el total</span>' :
+        '<b style="color:var('+(((m._saldo||0)>0.5||(m._saldoUsd||0)>0.005)?'--bad':'--ok')+')">'+(m._saldoUsd!=null? fUsd(m._saldoUsd)+'<br>' : '')+(m._saldo!=null? money(m._saldo) : '')+'</b>'},
       {t:'',f:m=>'<button class="btn ghost sm" data-dxe="'+m.id+'">✎</button>'}
     ],movs,{empty:'Todavía no hay registros. Toca «+ Registro».',icon:'📄'})+'</div></div>';
   $$('[data-dxf]',vw).forEach(b=>b.onclick=()=>{ _dexF.py=b.dataset.dxf; viewDex(vw); });
@@ -7883,44 +7957,59 @@ function viewDex(vw){
   $$('[data-dxe]',vw).forEach(b=>b.onclick=()=>mDex(byId('dex',b.dataset.dxe)));
   const q=$('#dx_q',vw); q.oninput=debounce(()=>{ _dexF.q=q.value; const pos=q.selectionStart; viewDex(vw); const n=$('#dx_q',vw); n.focus(); n.setSelectionRange(pos,pos); },200);
 }
+function ultimaTasaDex(pid){ const T=dexTot(pid); if(T.t) return T.t;
+  const ms=dexMovs().filter(m=>m.proyectoId===pid && (m.tasaRec||m.tasaLeg)).sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha)));
+  return ms.length? (ms[0].tasaRec||ms[0].tasaLeg) : (tasaUsdHoy()||0); }
 function mDex(reg){
   if(!puedeEditar() && !(S.user && S.user.rol==='cajero')) return toast('No tienes permiso','warn');
-  const ed=reg? Object.assign({},reg) : {id:uid('dx'), tipo:'mov', fecha:todayISO(), proyectoId:_dexF.py||((proyActual()&&proyActual()!==PROY_SIN)? proyActual() : ''), recibido:0, legalizado:0, noDex:'', banco:'', nota:''};
+  const ed=reg? Object.assign({},reg) : {id:uid('dx'), tipo:'mov', fecha:todayISO(), proyectoId:_dexF.py||((proyActual()&&proyActual()!==PROY_SIN)? proyActual() : ''), noDex:'', banco:'', nota:''};
   const ps=proyectosTodos().filter(p=>p.activo!==false || p.id===ed.proyectoId);
   if(!ps.length) return toast('Primero crea los proyectos','warn');
-  modal({title:(reg?'Editar':'Nuevo')+' registro de DEX', size:'slim', focus:false,
+  modal({title:(reg?'Editar':'Nuevo')+' registro de DEX', size:'wide', focus:false,
     body:'<div class="grid" style="grid-template-columns:1fr 1fr;gap:10px">'+
         '<div class="f"><label>① Fecha</label><input id="dx_f" type="date" value="'+esc(ed.fecha)+'"></div>'+
         '<div class="f"><label>② Proyecto</label><select id="dx_p" style="font-weight:650">'+
-          (ed.proyectoId? '' : '<option value="">— Escoge —</option>')+ps.map(p=>'<option value="'+p.id+'"'+(p.id===ed.proyectoId?' selected':'')+'>'+esc(p.nombre)+'</option>').join('')+'</select></div>'+
-        '<div class="f"><label>③ Valor recibido en banco</label><input id="dx_r" type="number" step="any" min="0" inputmode="decimal" value="'+(ed.recibido||'')+'" placeholder="$ 0" style="font-weight:700;text-align:right"></div>'+
-        '<div class="f"><label>④ Valor legalizado en DEX</label><input id="dx_l" type="number" step="any" min="0" inputmode="decimal" value="'+(ed.legalizado||'')+'" placeholder="$ 0" style="font-weight:700;text-align:right"></div>'+
-        '<div class="f"><label>N° del DEX (opcional)</label><input id="dx_n" value="'+esc(ed.noDex||'')+'"></div>'+
-        '<div class="f"><label>Banco (opcional)</label><input id="dx_b" value="'+esc(ed.banco||'')+'" list="dx_bl"><datalist id="dx_bl">'+
+          (ed.proyectoId? '' : '<option value="">— Escoge —</option>')+ps.map(p=>'<option value="'+p.id+'"'+(p.id===ed.proyectoId?' selected':'')+'>'+esc(p.nombre)+'</option>').join('')+'</select></div></div>'+
+      trioHTML('xr',{u:ed.recibidoUsd,t:ed.tasaRec,c:ed.recibido},'③ Valor recibido en banco')+
+      '<div class="row" style="margin:12px 0 4px"><b class="tiny">④ Valor legalizado en DEX</b><div class="spacer"></div><span class="tiny muted" id="xl_hint"></span>'+
+        '<button class="btn ghost sm" id="dx_igual" title="Copiar lo recibido">= igual a lo recibido</button></div>'+
+      trioHTML('xl',{u:ed.legalizadoUsd,t:ed.tasaLeg,c:ed.legalizado})+
+      '<div class="tiny muted" style="margin-top:4px">Escribe dos de los tres (dólares, tasa, pesos) y el tercero sale solo.</div>'+
+      '<div class="grid" style="grid-template-columns:1fr 1fr 2fr;gap:10px;margin-top:12px">'+
+        '<div class="f"><label>N° del DEX</label><input id="dx_n" value="'+esc(ed.noDex||'')+'"></div>'+
+        '<div class="f"><label>Banco</label><input id="dx_b" value="'+esc(ed.banco||'')+'" list="dx_bl"><datalist id="dx_bl">'+
           [...new Set(dexMovs().map(m=>m.banco).filter(Boolean).concat(S.cuentas.filter(c=>c.tipo!=='caja').map(c=>c.nombre)))].map(b=>'<option value="'+esc(b)+'">').join('')+'</datalist></div>'+
-      '</div>'+
-      '<div class="f" style="margin-top:10px"><label>Nota</label><input id="dx_o" value="'+esc(ed.nota||'')+'"></div>'+
-      '<div id="dx_sal" class="card" style="margin-top:12px;background:var(--panel2)"><div class="bd" id="dx_salb"></div></div>',
+        '<div class="f"><label>Nota</label><input id="dx_o" value="'+esc(ed.nota||'')+'"></div></div>'+
+      '<div class="card" style="margin-top:12px;background:var(--panel2)"><div class="bd" id="dx_salb"></div></div>',
     footer:(reg? '<button class="btn danger" id="dx_del">Borrar</button>' : '')+'<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="dx_ok">Guardar</button>',
     onOpen:m=>{
       const vista=()=>{ const pid=$('#dx_p',m).value; if(!pid){ $('#dx_salb',m).innerHTML='<span class="tiny muted">Escoge el proyecto para ver su saldo.</span>'; return; }
-        const otros=dexMovs().filter(x=>x.proyectoId===pid && x.id!==ed.id), tot=dexTotalDe(pid);
-        const leg=sum(otros,x=>Number(x.legalizado)||0)+toN($('#dx_l',m).value), rec=sum(otros,x=>Number(x.recibido)||0)+toN($('#dx_r',m).value);
-        $('#dx_salb',m).innerHTML='<div class="tline"><span>Valor total facturado</span><span class="v">'+(tot? money(tot) : '<a href="#" id="dx_st">poner el total</a>')+'</span></div>'+
-          '<div class="tline"><span>Recibido en banco (con este)</span><span class="v">'+money(rec)+'</span></div>'+
-          '<div class="tline"><span>Legalizado en DEX (con este)</span><span class="v">'+money(leg)+'</span></div>'+
-          '<div class="tline tot"><span><b>Saldo por legalizar</b></span><span class="v"><b style="color:var('+(tot-leg>0.5?'--bad':'--ok')+')">'+(tot? money(tot-leg) : '—')+'</b></span></div>'+
-          (tot && leg>tot+0.5? '<div class="tiny" style="color:var(--bad)">⚠ Lo legalizado supera el valor total facturado.</div>' : '');
+        const otros=dexMovs().filter(x=>x.proyectoId===pid && x.id!==ed.id), T=dexTot(pid), L=tl.get(), R=tr.get();
+        const leg=sum(otros,x=>Number(x.legalizado)||0)+L.c, legU=sum(otros,x=>Number(x.legalizadoUsd)||0)+L.u;
+        const rec=sum(otros,x=>Number(x.recibido)||0)+R.c, recU=sum(otros,x=>Number(x.recibidoUsd)||0)+R.u;
+        const two=(u,c)=>(u>0? fUsd(u)+' · ' : '')+money(c);
+        $('#dx_salb',m).innerHTML='<div class="tline"><span>Valor total facturado</span><span class="v">'+(T.c||T.u? two(T.u,T.c)+(T.t? ' <span class="tiny muted">(tasa '+fTasa(T.t)+')</span>' : '') : '<a href="#" id="dx_st">poner el total</a>')+'</span></div>'+
+          '<div class="tline"><span>Recibido en banco (con este)</span><span class="v">'+two(recU,rec)+'</span></div>'+
+          '<div class="tline"><span>Legalizado en DEX (con este)</span><span class="v">'+two(legU,leg)+'</span></div>'+
+          '<div class="tline tot"><span><b>Saldo por legalizar</b></span><span class="v"><b>'+(T.c||T.u? (T.u? fUsd(T.u-legU)+' · ' : '')+(T.c? money(T.c-leg) : '') : '—')+'</b></span></div>'+
+          ((T.u && legU>T.u+0.005)||(T.c && leg>T.c+0.5)? '<div class="tiny" style="color:var(--bad)">⚠ Lo legalizado supera el valor total facturado.</div>' : '');
         const st=$('#dx_st',m); if(st) st.onclick=e=>{ e.preventDefault(); closeModal(); mDexTotal(pid); };
       };
-      ['#dx_p','#dx_r','#dx_l'].forEach(s=>{ $(s,m).oninput=vista; $(s,m).onchange=vista; }); vista();
-      setTimeout(()=>$('#dx_r',m).focus(),60);
+      const tr=trioBind(m,'xr',vista), tl=trioBind(m,'xl',vista);
+      const ponTasa=()=>{ const t=ultimaTasaDex($('#dx_p',m).value); tr.tasa(t); tl.tasa(t); };
+      $('#dx_p',m).onchange=()=>{ ponTasa(); vista(); };
+      $('#dx_igual',m).onclick=()=>{ tl.set(tr.get()); vista(); };
+      if(!reg) ponTasa();
+      vista(); setTimeout(()=>$('#xr_u',m).focus(),60);
       $('#dx_ok',m).onclick=()=>{
+        const R=tr.get(), L=tl.get();
         ed.fecha=$('#dx_f',m).value||todayISO(); ed.proyectoId=$('#dx_p',m).value;
-        ed.recibido=round(toN($('#dx_r',m).value),2); ed.legalizado=round(toN($('#dx_l',m).value),2);
-        ed.noDex=$('#dx_n',m).value.trim(); ed.banco=$('#dx_b',m).value.trim(); ed.nota=$('#dx_o',m).value.trim();
         if(!ed.proyectoId) return toast('Escoge el proyecto','warn');
-        if(!(ed.recibido>0) && !(ed.legalizado>0)) return toast('Escribe el valor recibido en banco o el valor legalizado en DEX','warn');
+        if(!(R.c>0) && !(R.u>0) && !(L.c>0) && !(L.u>0)) return toast('Escribe lo recibido en banco o lo legalizado en DEX','warn');
+        if((R.u>0 && !(R.c>0)) || (L.u>0 && !(L.c>0))) return toast('Falta la tasa o el valor en pesos para pasar los dólares a pesos','warn',6000);
+        Object.assign(ed,{recibido:R.c, recibidoUsd:R.u, tasaRec:R.u>0&&R.c>0? round(R.c/R.u,4) : 0,
+          legalizado:L.c, legalizadoUsd:L.u, tasaLeg:L.u>0&&L.c>0? round(L.c/L.u,4) : 0,
+          noDex:$('#dx_n',m).value.trim(), banco:$('#dx_b',m).value.trim(), nota:$('#dx_o',m).value.trim()});
         if(!reg){ ed.creado=now(); ed.usuarioId=S.user?S.user.id:''; }
         put('dex',ed); closeModal(); render(); toast('Registro de DEX guardado','ok'); };
       if($('#dx_del',m)) $('#dx_del',m).onclick=()=>{ closeModal(); confirmar('¿Borrar este registro de DEX?',()=>{ remove('dex',ed.id); render(); toast('Registro borrado','ok'); },true); };
@@ -7928,42 +8017,47 @@ function mDex(reg){
 }
 function mDexTotal(pid){
   if(!puedeEditar()) return toast('El valor total lo pone el administrador','warn');
-  const t=byId('dex','dt_'+pid), fs=facturadoSistema(pid);
-  modal({title:'💲 Valor total facturado · '+esc(nombreProyecto(pid)), size:'slim', focus:false,
-    body:'<div class="f"><label>Valor total facturado del proyecto</label><input id="dt_v" type="number" step="any" min="0" inputmode="decimal" value="'+(t? t.valor : '')+'" placeholder="$ 0" style="font-size:20px;font-weight:800;text-align:right"></div>'+
-      (fs>0? '<div class="tline" style="margin-top:8px"><span class="tiny">Facturado en el sistema para este proyecto</span><span class="v">'+money(fs)+' <button class="btn sm" id="dt_us">Usar</button></span></div>' : '')+
-      '<div class="hintx" style="margin-top:8px">Es la base para calcular el saldo por legalizar. Lo puedes cambiar cuando quieras.</div>',
+  const t=byId('dex','dt_'+pid), T=dexTot(pid), fs=facturadoSistema(pid);
+  modal({title:'💲 Valor total facturado · '+esc(nombreProyecto(pid)), size:'wide', focus:false,
+    body:'<div class="hintx">Escribe dos de los tres: los dólares de la factura, la tasa o los pesos. El tercero sale solo.</div>'+
+      trioHTML('dt',T,' ')+
+      (fs>0? '<div class="tline" style="margin-top:8px"><span class="tiny">Facturado en el sistema para este proyecto</span><span class="v">'+money(fs)+' <button class="btn sm" id="dt_us">Usar en pesos</button></span></div>' : '')+
+      '<div class="hintx" style="margin-top:8px">Es la base del saldo por legalizar. Lo puedes cambiar cuando quieras.</div>',
     footer:'<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="dt_ok">Guardar</button>',
-    onOpen:m=>{ setTimeout(()=>{ $('#dt_v',m).focus(); $('#dt_v',m).select(); },60);
-      if($('#dt_us',m)) $('#dt_us',m).onclick=()=>{ $('#dt_v',m).value=fs; };
-      $('#dt_ok',m).onclick=()=>{ const v=round(toN($('#dt_v',m).value),2);
-        put('dex',Object.assign(t||{id:'dt_'+pid,tipo:'total',proyectoId:pid},{valor:v})); closeModal(); render(); toast('Valor total guardado','ok'); }; }});
+    onOpen:m=>{ const tt=trioBind(m,'dt'); if(!T.t) tt.tasa(ultimaTasaDex(pid)); setTimeout(()=>$('#dt_u',m).focus(),60);
+      if($('#dt_us',m)) $('#dt_us',m).onclick=()=>{ $('#dt_c',m).value=fs; $('#dt_c',m).dispatchEvent(new Event('input')); };
+      $('#dt_ok',m).onclick=()=>{ const v=tt.get();
+        if(v.u>0 && !(v.c>0)) return toast('Falta la tasa o los pesos','warn');
+        put('dex',Object.assign(t||{id:'dt_'+pid,tipo:'total',proyectoId:pid},{valor:v.c, usd:v.u, tasa: v.u>0&&v.c>0? round(v.c/v.u,4) : 0}));
+        closeModal(); render(); toast('Valor total guardado','ok'); }; }});
 }
 function mDexTotales(){
   if(!puedeEditar()) return toast('Los valores totales los pone el administrador','warn');
   const ps=proyectosLista(); if(!ps.length) return toast('Primero crea los proyectos','warn');
   modal({title:'💲 Valor total facturado por proyecto', size:'wide', focus:false,
-    body:'<div class="hintx" style="margin-bottom:10px">Pon lo que has facturado en cada proyecto. Es la base del saldo por legalizar.</div>'+
-      ps.map(p=>{ const fs=facturadoSistema(p.id);
-        return '<div class="row wrap" style="gap:10px;padding:8px 0;border-bottom:1px dashed var(--line);align-items:center">'+
-          '<b style="flex:1;min-width:160px;color:'+colorProyecto(p.id)+'">'+esc(p.nombre)+'</b>'+
-          (fs>0? '<span class="tiny muted">en el sistema: '+money(fs)+' <a href="#" data-us="'+p.id+'" data-v="'+fs+'">usar</a></span>' : '')+
-          '<input data-tv="'+p.id+'" type="number" step="any" min="0" value="'+(dexTotalDe(p.id)||'')+'" placeholder="$ 0" style="width:170px;text-align:right;font-weight:700"></div>'; }).join(''),
+    body:'<div class="hintx" style="margin-bottom:10px">Para cada proyecto escribe dos de los tres (dólares, tasa, pesos) y el tercero sale solo.</div>'+
+      ps.map((p,i)=>{ const fs=facturadoSistema(p.id);
+        return '<div style="padding:8px 0;border-bottom:1px dashed var(--line)"><div class="row"><b style="flex:1;color:'+colorProyecto(p.id)+'">'+esc(p.nombre)+'</b>'+
+          (fs>0? '<span class="tiny muted">en el sistema: '+money(fs)+'</span>' : '')+'</div>'+trioHTML('tp'+i,dexTot(p.id))+'</div>'; }).join(''),
     footer:'<div class="spacer"></div><button class="btn" data-x>Cancelar</button><button class="btn pri" id="dts_ok">Guardar</button>',
-    onOpen:m=>{ $$('[data-us]',m).forEach(a=>a.onclick=e=>{ e.preventDefault(); $('[data-tv="'+a.dataset.us+'"]',m).value=a.dataset.v; });
-      $('#dts_ok',m).onclick=()=>{ let n=0; $$('[data-tv]',m).forEach(i=>{ const pid=i.dataset.tv, v=round(toN(i.value),2), t=byId('dex','dt_'+pid);
-          if(i.value==='' && !t) return; if(t && Number(t.valor)===v) return;
-          put('dex',Object.assign(t||{id:'dt_'+pid,tipo:'total',proyectoId:pid},{valor:v})); n++; });
+    onOpen:m=>{ const tr=ps.map((p,i)=>trioBind(m,'tp'+i));
+      $('#dts_ok',m).onclick=()=>{ let n=0, mal='';
+        ps.forEach((p,i)=>{ const v=tr[i].get(), T=dexTot(p.id), t=byId('dex','dt_'+p.id);
+          if(v.u>0 && !(v.c>0)){ mal=p.nombre; return; }
+          if(v.c===T.c && v.u===T.u) return; if(!t && !(v.c>0)) return;
+          put('dex',Object.assign(t||{id:'dt_'+p.id,tipo:'total',proyectoId:p.id},{valor:v.c, usd:v.u, tasa: v.u>0&&v.c>0? round(v.c/v.u,4) : 0})); n++; });
+        if(mal) return toast('A «'+mal+'» le falta la tasa o los pesos','warn');
         closeModal(); render(); toast(n? n+' valor(es) total(es) guardado(s)' : 'Sin cambios','ok'); }; }});
 }
 function exportarDex(){
-  const b=x=>({v:x,b:1}), n=x=>({v:round(Number(x)||0,2)});
+  const b=x=>({v:x,b:1}), n=x=>({v:round(Number(x)||0,2)}), n4=x=>({v:round(Number(x)||0,4)});
   const res=[[{v:'DEX · Saldo por legalizar',t:'titulo'}],['Generado',fdate(now(),true)],[],
-    ['Proyecto','Valor total facturado','Recibido en banco','Legalizado en DEX','Saldo por legalizar','Recibido sin DEX','% legalizado'].map(b)]
-    .concat(dexProyectos().map(p=>[p.nombre,n(p.total),n(p.recibido),n(p.legalizado),n(p.saldo),n(p.sinLegalizar),{v:round(p.pct,1)}]));
-  const det=[[{v:'Registros',t:'titulo'}],[],['Fecha','Proyecto','Vl recibido banco','Vl legalizado en DEX','N° DEX','Banco','Saldo por legalizar','Nota'].map(b)]
-    .concat(dexConSaldo().map(m=>[m.fecha,nombreProyecto(m.proyectoId),n(m.recibido),n(m.legalizado),m.noDex||'',m.banco||'',m._saldo==null?'':n(m._saldo),m.nota||'']));
-  exportarExcel('dex_saldo_por_legalizar_'+todayISO(),[{nombre:'Resumen',filas:res,anchos:[30,18,18,18,18,18,12]},{nombre:'Registros',filas:det,anchos:[12,26,18,18,14,18,18,30]}]);
+    ['Proyecto','Total USD','Tasa','Total $','Recibido USD','Recibido $','Legalizado USD','Legalizado $','Saldo por legalizar USD','Saldo por legalizar $','Recibido sin DEX $','% legalizado'].map(b)]
+    .concat(dexProyectos().map(p=>[p.nombre,n(p.totalUsd),n4(p.tasa),n(p.total),n(p.recibidoUsd),n(p.recibido),n(p.legalizadoUsd),n(p.legalizado),n(p.saldoUsd),n(p.saldo),n(p.sinLegalizar),{v:round(p.pct,1)}]));
+  const det=[[{v:'Registros',t:'titulo'}],[],['Fecha','Proyecto','Recibido USD','Tasa recibido','Recibido $','Legalizado USD','Tasa legalizado','Legalizado $','N° DEX','Banco','Saldo por legalizar USD','Saldo por legalizar $','Nota'].map(b)]
+    .concat(dexConSaldo().map(m=>[m.fecha,nombreProyecto(m.proyectoId),n(m.recibidoUsd),n4(m.tasaRec),n(m.recibido),n(m.legalizadoUsd),n4(m.tasaLeg),n(m.legalizado),m.noDex||'',m.banco||'',
+      m._saldoUsd==null?'':n(m._saldoUsd),m._saldo==null?'':n(m._saldo),m.nota||'']));
+  exportarExcel('dex_saldo_por_legalizar_'+todayISO(),[{nombre:'Resumen',filas:res,anchos:[28,14,10,16,14,16,14,16,16,18,16,11]},{nombre:'Registros',filas:det,anchos:[12,24,13,11,16,13,11,16,14,16,15,17,28]}]);
 }
 function viewCompras(vw){
   let f={desde:todayISO().slice(0,8)+'01',hasta:todayISO(),q:'',estado:''};
@@ -8644,10 +8738,11 @@ function mAbono(tipo,doc){
 /* ============================= TESORERÍA ============================== */
 /* Tesorería = lo que SALE: los pagos y lo que debes (más cajas y bancos).
    Con 'fijo'='ing' se pinta la lista de ingresos dentro de Cartera. */
-let _tesTab='egr';
+let _tesTab='egr', _tesRango=null;
 function viewTesoreria(vw,fijo){
   let tab=fijo||_tesTab;
-  let f={desde:todayISO().slice(0,8)+'01',hasta:todayISO(),q:'',tipo:'',cuenta:'',categoria:'',tercero:''};
+  let f={desde:(_tesRango&&_tesRango.d1)||todayISO().slice(0,8)+'01',hasta:(_tesRango&&_tesRango.d2)||todayISO(),q:'',tipo:'',cuenta:'',categoria:'',tercero:''};
+  if(!fijo) _tesRango=null;
   f.tipo = tab==='ing'?'ingreso' : tab==='egr'?'egreso' : '';
   if(!fijo) topact('<button class="btn pri sm" id="nm">+ Pago</button><button class="btn sm" id="npp">+ Por pagar</button>'+
     '<button class="btn sm" id="ncs" title="Cajas y bancos, traslados">🏦 Cuentas</button>');
@@ -12601,7 +12696,7 @@ function viewAjustes(vw){
           '<div class="tline"><span>Errores consecutivos</span><span class="v">'+syncErr+'</span></div>'+
           '<div class="row wrap" style="margin:12px 0"><button class="btn ok" id="f_push">⬆️ Enviar ahora</button>'+
             '<button class="btn" id="f_pull2">⬇️ Traer cambios</button>'+
-            '<button class="btn" id="f_all">Subir todo el histórico</button></div>'+
+            '<button class="btn" id="f_all">Subir todo el histórico</button><button class="btn pri" id="f_cmp">☁️ Comparar con la nube</button></div>'+
           '<div style="max-height:220px;overflow:auto">'+tbl([
             {t:'Hora',f:o=>ftime(o.ts)},{t:'Tabla',f:o=>esc(o.entidad)},{t:'Op',f:o=>esc(o.op)},
             {t:'Intentos',num:1,f:o=>o.intentos},
@@ -12668,6 +12763,7 @@ function viewAjustes(vw){
         ()=>{ salirDeLaNube(); },true);
       $('#f_push').onclick=()=>flushOutbox(true);
       $('#f_pull2').onclick=()=>pullCloud(true);
+      if($('#f_cmp')) $('#f_cmp').onclick=mRevisarNube;
       $('#f_all').onclick=()=>confirmar('Se pondrán en cola todos los registros del dispositivo para subirlos a Firestore. ¿Continuar?',resyncAll);
 
       $('#f_diag').onclick=diagnosticoNube;
@@ -14059,6 +14155,81 @@ function aplicarReinicioLocal(rei){
   S.turno=null; try{ LSX.removeItem(claveCopiaProy()); }catch(e){}
   toast('♻️ El administrador dejó el negocio en cero: se vació la copia de este equipo y se bajan los datos nuevos','warn',9000);
   setTimeout(()=>pullCloud(true).then(()=>render()).catch(()=>render()),400);
+}
+
+/* ===================== COMPARAR CON LA NUBE =====================
+   Revisa, colección por colección, qué tiene este equipo y qué tiene Firebase:
+   sube lo que falta arriba, baja lo que falta aquí y quita lo que se borró. */
+async function fbNombresConDel(coll){
+  const hdr=await fbAuthHdr(), vivos=new Set(), muertos=new Set(); let ult=null;
+  for(let pag=0; pag<300; pag++){
+    const q={structuredQuery:{from:[{collectionId:coll}], select:{fields:[{fieldPath:'_del'}]},
+      orderBy:[{field:{fieldPath:'__name__'},direction:'ASCENDING'}], limit:500}};
+    if(ult) q.structuredQuery.startAt={values:[{referenceValue:ult}],before:false};
+    const res=await fbJson(fbUrl('/negocios/'+(S.cfg.fbNegocio||'principal')+':runQuery'),{method:'POST',headers:hdr,body:JSON.stringify(q)});
+    const d=(res||[]).filter(x=>x&&x.document); contarLectura(Math.max(1,d.length));
+    d.forEach(x=>{ const id=x.document.name.split('/').pop(), del=x.document.fields&&x.document.fields._del&&x.document.fields._del.booleanValue;
+      (del? muertos : vivos).add(id); });
+    if(d.length<500) break; ult=d[d.length-1].document.name;
+  }
+  return {vivos, muertos};
+}
+async function fbTraerDocs(coll,ids){
+  const hdr=await fbAuthHdr(), out=[];
+  for(let i=0;i<ids.length;i+=100){
+    const names=ids.slice(i,i+100).map(id=>fbDocRoot()+'/'+coll+'/'+id);
+    const res=await fbJson(fbUrl(':batchGet'),{method:'POST',headers:hdr,body:JSON.stringify({documents:names})});
+    (res||[]).forEach(x=>{ if(x&&x.found) out.push(fsDoc(x.found.fields)); }); contarLectura(names.length);
+  }
+  return out;
+}
+async function mRevisarNube(){
+  if(!S.cfg.fbNegocio) return toast('Este equipo trabaja solo en local (no tiene negocio en la nube)','warn');
+  if(!S.cfg.fbOn) return confirmar('La nube está APAGADA en este equipo: lo que haces aquí no se está viendo en los demás. ¿Prenderla ahora?',()=>{ S.cfg.fbOn=true; S.cfg.autoSync=true; saveCfg(); paintSync(); setTimeout(mRevisarNube,300); });
+  if(!navigator.onLine) return toast('Sin internet','bad');
+  if(!FB.listo() && !(await fbRestaurarSesion())) return toast('Inicia sesión en la nube (Ajustes ▸ Nube)','warn');
+  modal({title:'☁️ Comparar con la nube', size:'wide', focus:false,
+    body:'<div class="hintx" style="margin-bottom:10px">Reviso qué tiene este equipo y qué tiene Firebase. Así los dos PCs quedan iguales.</div><div id="rn_b"><div class="empty">Revisando…</div></div>',
+    footer:'<div class="spacer"></div><button class="btn" data-x>Cerrar</button><button class="btn pri hide" id="rn_ok">Igualar con la nube</button>',
+    onOpen:async m=>{
+      try{
+        if(S.outbox.length) await flushOutbox();
+        const filas=[];
+        for(const k of COLL){ $('#rn_b',m).innerHTML='<div class="empty">Revisando '+esc(k)+'…</div>';
+          const nube=await fbNombresConDel(k), loc=new Set((S[k]||[]).map(o=>o.id));
+          const pend=new Set(S.outbox.filter(o=>o.entidad===k).map(o=>o.payload&&o.payload.id));
+          filas.push({k:k, aqui:loc.size, nube:nube.vivos.size,
+            subir:[...loc].filter(id=>!nube.vivos.has(id) && !nube.muertos.has(id) && !pend.has(id)),
+            bajar:[...nube.vivos].filter(id=>!loc.has(id)),
+            quitar:[...loc].filter(id=>nube.muertos.has(id) && !pend.has(id))}); }
+        const dif=filas.filter(f=>f.subir.length||f.bajar.length||f.quitar.length);
+        const NOM={usuarios:'Usuarios',categorias:'Categorías',ingredientes:'Inventario',productos:'Productos',proveedores:'Proveedores',clientes:'Clientes',
+          mesas:'Mesas',comandas:'Ventas en espera',ventas:'Ventas',compras:'Compras',abonos:'Abonos',cuentas:'Cajas y bancos',movimientos:'Movimientos (gastos, pagos, ingresos)',
+          turnos:'Turnos de caja',movinv:'Kárdex',capas:'Capas PEPS',imagenes:'Imágenes',otrosdocs:'Por cobrar / por pagar',dex:'DEX'};
+        $('#rn_b',m).innerHTML=(dif.length? '<div class="card" style="border-color:var(--warn);margin-bottom:10px"><div class="bd">⚠️ Este equipo y la nube <b>no están iguales</b>. Toca «Igualar con la nube».</div></div>'
+            : '<div class="card" style="border-color:var(--ok);margin-bottom:10px"><div class="bd">✅ Este equipo y la nube están iguales.</div></div>')+
+          tbl([{t:'Qué',f:f=>esc(NOM[f.k]||f.k)},{t:'En este equipo',num:1,f:f=>num(f.aqui,0)},{t:'En la nube',num:1,f:f=>num(f.nube,0)},
+            {t:'Falta subir',num:1,f:f=>f.subir.length? '<b style="color:var(--warn)">'+f.subir.length+'</b>' : '—'},
+            {t:'Falta bajar',num:1,f:f=>f.bajar.length? '<b style="color:var(--warn)">'+f.bajar.length+'</b>' : '—'},
+            {t:'Borrados en otro equipo',num:1,f:f=>f.quitar.length? '<b style="color:var(--bad)">'+f.quitar.length+'</b>' : '—'}],filas)+
+          (S.outbox.length? '<div class="tiny muted" style="margin-top:6px">Hay '+S.outbox.length+' cambios en cola subiendo.</div>' : '');
+        if(!dif.length) return;
+        $('#rn_ok',m).classList.remove('hide');
+        $('#rn_ok',m).onclick=async()=>{ $('#rn_ok',m).disabled=true;
+          let s1=0,b1=0,q1=0;
+          try{
+            for(const f of dif){ $('#rn_ok',m).textContent='Igualando '+(NOM[f.k]||f.k)+'…';
+              f.subir.forEach(id=>{ const o=byId(f.k,id); if(o){ enqueue(f.k,'upsert',o); s1++; } });
+              if(f.bajar.length){ const docs=await fbTraerDocs(f.k,f.bajar); docs.forEach(o=>{ if(!o||!o.id||o._del) return; S[f.k].push(o); idbPut(f.k,o); b1++; }); }
+              f.quitar.forEach(id=>{ const i=S[f.k].findIndex(x=>x.id===id); if(i>=0){ S[f.k].splice(i,1); idbDel(f.k,id); q1++; } });
+            }
+            S.turno=turnoAbierto(); closeModal(); render();
+            toast('Igualado: '+s1+' subidos · '+b1+' bajados · '+q1+' quitados','ok',8000);
+            if(s1) vigilarSubida('Igualar con la nube');
+          }catch(e){ console.error(e); $('#rn_ok',m).disabled=false; $('#rn_ok',m).textContent='Igualar con la nube'; toast('No se pudo terminar: '+fbErr(e),'bad',8000); }
+        };
+      }catch(e){ console.error(e); $('#rn_b',m).innerHTML='<div class="empty" style="color:var(--bad)">No pude revisar la nube: '+esc(fbErr(e))+'</div>'; }
+    }});
 }
 /* ===================== DEJAR EL NEGOCIO EN CERO =====================
    Borra la información del negocio EN LA NUBE (y en este equipo), para volver
