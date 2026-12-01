@@ -103,6 +103,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--carton); outline
 .busc-lista div.vacio { color: var(--tenue); cursor: default; }
 .busc-lista div.crear { color: var(--verde); font-weight: 600; border-top: 1px solid var(--linea); }
 .con-boton { display: flex; gap: 6px; align-items: center; }
+.cobertura { background: var(--panel); border: 1px dashed var(--linea); border-radius: 8px; padding: 8px 12px; align-items: center; }
 
 /* Tablas */
 .tabla-busca { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
@@ -220,7 +221,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
-  collection, doc, getDocsFromCache, onSnapshot, query, where, writeBatch, serverTimestamp, increment,
+  collection, doc, getDocsFromCache, getDocs, getDoc, onSnapshot, query, where, writeBatch, serverTimestamp, increment,
   waitForPendingWrites, getCountFromServer, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* =====================================================================
@@ -291,8 +292,11 @@ const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
    equipo (IndexedDB): sin internet todo sigue funcionando y los cambios
    se suben solos al volver la conexión.
    ===================================================================== */
-const COLS = ["config", "empresas", "grupos", "productos", "terceros", "vehiculos", "lotes", "facturas",
+const COLS = ["config", "contadores", "empresas", "grupos", "productos", "terceros", "vehiculos", "lotes", "facturas",
               "pagos", "bascula", "remisiones", "docs_pp", "cxc", "arqueos"];
+/* Históricos: se cargan por semanas. Los demás (maestros) se cargan completos. */
+const HIST = ["facturas", "pagos", "bascula", "remisiones", "docs_pp", "cxc", "arqueos"];
+const DIAS_INICIALES = 7;
 const DB = Object.fromEntries(COLS.map(c => [c, new Map()]));
 const lista = c => [...DB[c].values()];
 const obt = (c, id) => (id === undefined || id === null) ? undefined : DB[c].get(String(id));
@@ -393,25 +397,39 @@ function sumarLecturas(n) {
   localStorage.setItem(claveLecturas(), String(lecturasHoy() + n));
   pintarSync();
 }
-const maxU = {}, subs = {};
-let pausaTimer = null, cargaInicial = true;
+const subs = {};
+let pausaTimer = null, cargaInicial = true, sincronizado = false;
+let ultimaSync = null;   // fecha del último cambio recibido de la nube (Timestamp)
 function registrarU(c, data) {
-  if (data._u && data._u.toMillis && (!maxU[c] || data._u.toMillis() > maxU[c].toMillis())) maxU[c] = data._u;
+  if (data._u && data._u.toMillis && (!ultimaSync || data._u.toMillis() > ultimaSync.toMillis())) {
+    ultimaSync = data._u;
+    try { localStorage.setItem(`sync_${proyecto}`, String(ultimaSync.toMillis())); } catch (e) {}
+  }
 }
+function ponerDoc(c, id, data) {
+  registrarU(c, data);
+  if (data._del) DB[c].delete(id); else DB[c].set(id, { ...data, _id: id });
+}
+
+/* ---------- Cobertura: desde qué fecha tiene este equipo cada histórico ---------- */
+let cobertura = {};
+const guardarCob = () => { try { localStorage.setItem(`cob_${proyecto}`, JSON.stringify(cobertura)); } catch (e) {} };
+const completo = c => cobertura[c] === "TODO";
+const desdeDe = c => completo(c) ? null : cobertura[c];
+const haceDias = n => fechaISO(new Date(Date.now() - n * 864e5));
+
+/* ---------- Escucha de cambios: solo lo nuevo desde la última sincronización ---------- */
 function escuchar(c) {
   if (subs[c]) return Promise.resolve();
   return new Promise(resolver => {
     let primera = true;
-    // Colección vacía en este equipo: usa la fecha más reciente de las demás (lo anterior ya se sabe que no existe).
-    const desde = maxU[c] || Object.values(maxU).reduce((a, b) => (!a || b.toMillis() > a.toMillis()) ? b : a, null);
-    const q = desde ? query(collection(fs, c), where("_u", ">", desde)) : collection(fs, c);
+    const q = ultimaSync ? query(collection(fs, c), where("_u", ">", ultimaSync)) : collection(fs, c);
     subs[c] = onSnapshot(q, snap => {
       let remoto = false, cobradas = 0;
       snap.docChanges().forEach(ch => {
         if (ch.type === "removed") return;
         const data = ch.doc.data(), clave = `${c}/${ch.doc.id}`;
-        registrarU(c, data);
-        if (data._del) DB[c].delete(ch.doc.id); else DB[c].set(ch.doc.id, { ...data, _id: ch.doc.id });
+        ponerDoc(c, ch.doc.id, data);
         if (ch.doc.metadata.hasPendingWrites) return;
         cobradas++;
         if (propios.has(clave)) propios.delete(clave);   // confirmación de un guardado propio
@@ -435,21 +453,56 @@ document.addEventListener("visibilitychange", () => {
 addEventListener("offline", () => { if (fs && !cargaInicial) pausarEscucha(); });
 addEventListener("online", () => { if (fs && !cargaInicial && !document.hidden) escucharTodo(); });
 
-async function confirmarDescargaCompleta(progreso) {
-  if (!navigator.onLine) return true;
-  progreso("Este equipo no tiene copia de los datos. Contando registros en la nube…", 55);
-  let total = 0;
+/* ---------- Lecturas a pedido ---------- */
+async function traer(q, c) {
+  const snap = await getDocs(q);
+  if (!snap.metadata.fromCache) sumarLecturas(Math.max(1, snap.size));
+  snap.forEach(d => ponerDoc(c, d.id, d.data()));
+  return snap.size;
+}
+const traerDonde = (c, campo, op, valor) => traer(query(collection(fs, c), where(campo, op, valor)), c);
+async function traerIds(pares) {
+  for (const [c, id] of pares) {
+    if (!id || obt(c, id)) continue;
+    try {
+      const d = await getDoc(doc(fs, c, String(id)));
+      if (!d.metadata.fromCache) sumarLecturas(1);
+      if (d.exists()) ponerDoc(c, d.id, d.data());
+    } catch (e) { console.warn("traerIds", c, id, e); }
+  }
+}
+/* Asegura que estén cargados los históricos desde una fecha (lo que ya está no se vuelve a leer). */
+async function asegurarDesde(cols, desde) {
+  const pedir = cols.filter(c => !completo(c) && desde < cobertura[c]);
+  if (!pedir.length) return true;
+  if (!navigator.onLine) { aviso("Sin internet solo se ve lo que ya está cargado en este equipo.", "alerta"); return false; }
+  aviso("Cargando datos desde " + desde + "…");
   try {
-    for (const c of COLS) total += (await getCountFromServer(collection(fs, c))).data().count;
-    sumarLecturas(COLS.length + Math.floor(total / 1000));   // contar cuesta 1 lectura por cada 1.000 registros
-  } catch (e) { return true; }
-  if (total < 500) return true;
-  const antes = localStorage.getItem(`descargado_${proyecto}`);
-  return confirmar(
-    `Este navegador no tiene copia de los datos y debe descargarlos: ${total.toLocaleString("es-CO")} registros ` +
-    `(${total.toLocaleString("es-CO")} lecturas de Firebase; el plan gratis permite 50.000 al día).\n\n` +
-    (antes ? `⚠️ Este navegador ya los había descargado el ${antes}. La copia se borró (¿modo incógnito o se borraron los datos del navegador?).\n\n` : "") +
-    "Esto pasa una sola vez por equipo y navegador. No use modo incógnito.\n¿Descargar ahora?", "Descargar");
+    for (const c of pedir) {
+      await traer(query(collection(fs, c), where("fecha", ">=", desde), where("fecha", "<", cobertura[c])), c);
+      cobertura[c] = desde;
+    }
+    guardarCob(); return true;
+  } catch (e) { aviso("No se pudieron cargar los datos: " + e.message, "error"); return false; }
+}
+async function cargarTodo(cols) {
+  const pedir = cols.filter(c => !completo(c));
+  if (!pedir.length) return true;
+  if (!navigator.onLine) { aviso("Necesita internet para cargar el historial.", "alerta"); return false; }
+  aviso("Cargando todo el historial…");
+  try {
+    for (const c of pedir) {
+      await traer(query(collection(fs, c), where("fecha", "<", cobertura[c])), c);
+      cobertura[c] = "TODO";
+    }
+    guardarCob(); return true;
+  } catch (e) { aviso("No se pudo cargar el historial: " + e.message, "error"); return false; }
+}
+async function semanaAnterior(cols) {
+  const fechas = cols.filter(c => !completo(c)).map(c => cobertura[c]).sort();
+  if (!fechas.length) return true;
+  const d = new Date(fechas[0] + "T00:00"); d.setDate(d.getDate() - 7);
+  return asegurarDesde(cols, fechaISO(d));
 }
 
 async function cargarDatos(progreso) {
@@ -459,25 +512,41 @@ async function cargarDatos(progreso) {
     progreso(`Leyendo ${c} desde este equipo…`, (++i / COLS.length) * 50);
     try {
       const snap = await getDocsFromCache(collection(fs, c));
-      snap.forEach(d => {
-        const data = d.data();
-        enCache++;
-        registrarU(c, data);
-        if (data._del) DB[c].delete(d.id); else DB[c].set(d.id, { ...data, _id: d.id });
-      });
+      snap.forEach(d => { enCache++; ponerDoc(c, d.id, d.data()); });
     } catch (e) { /* sin copia local todavía */ }
   }
-  if (!enCache && !await confirmarDescargaCompleta(progreso)) {
-    progreso("Descarga cancelada. Para usar el programa en este navegador, recargue la página y acepte la descarga.", 0);
-    return false;
+  const guardada = num(localStorage.getItem(`sync_${proyecto}`));
+  if (guardada && (!ultimaSync || guardada > ultimaSync.toMillis())) ultimaSync = Timestamp.fromMillis(guardada);
+  try { cobertura = JSON.parse(localStorage.getItem(`cob_${proyecto}`) || "null") || {}; } catch (e) { cobertura = {}; }
+  if (enCache && !Object.keys(cobertura).length) HIST.forEach(c => cobertura[c] = "TODO");   // equipo que ya tenía todo descargado
+
+  if (!enCache && navigator.onLine) {
+    /* 2a. Navegador nuevo: solo maestros, lotes con existencia, la última semana y lo pendiente. */
+    ultimaSync = null;
+    try {
+      progreso("Descargando terceros, productos y configuración…", 55);
+      for (const c of ["config", "contadores", "empresas", "grupos", "productos", "terceros", "vehiculos"]) await traer(collection(fs, c), c);
+      progreso("Descargando inventario con existencia…", 65);
+      await traerDonde("lotes", "cantidad_actual", "!=", 0);
+      const desde = [haceDias(DIAS_INICIALES), obt("contadores", "global")?.caja_hasta].filter(Boolean).sort()[0];
+      progreso(`Descargando movimientos desde ${desde}…`, 75);
+      for (const c of HIST) { await traerDonde(c, "fecha", ">=", desde); cobertura[c] = desde; }
+      progreso("Descargando documentos pendientes…", 85);
+      await traerDonde("facturas", "saldo", ">", 0);
+      await traerDonde("docs_pp", "saldo", ">", 0);
+      await traerDonde("cxc", "saldo_pendiente", ">", 0);
+      await traerDonde("remisiones", "estado", "==", "PENDIENTE");
+      await traerDonde("bascula", "estado", "==", "PENDIENTE");
+      guardarCob();
+    } catch (e) { aviso("Error descargando datos: " + e.message, "error"); }
   }
-  /* 2. Solo lo que cambió desde la última vez. */
-  progreso(enCache ? "Buscando cambios en la nube…" : "Descargando los datos por primera vez en este navegador…", 60);
-  await Promise.race([escucharTodo(), new Promise(r => setTimeout(r, navigator.onLine ? (enCache ? 20000 : 180000) : 1500))]);
-  if (!enCache && navigator.onLine) localStorage.setItem(`descargado_${proyecto}`, hoy());
+  /* 2b. Desde aquí, solo lo que cambie. */
+  progreso(enCache ? "Buscando cambios en la nube…" : "Conectando…", 92);
+  sincronizado = await Promise.race([escucharTodo().then(() => true), new Promise(r => setTimeout(() => r(false), navigator.onLine ? 20000 : 1500))]);
   cargaInicial = false;
   progreso("Listo", 100);
   vigilarPendientes();
+  if (sincronizado && navigator.onLine) recalcularTotales(false);
   return true;
 }
 
@@ -637,6 +706,18 @@ function pedirSel(t, que = "un registro") {
   if (!s) aviso(`Seleccione ${que} de la lista.`, "alerta");
   return s;
 }
+/* Barra de cobertura en pantallas de historial: muestra desde qué fecha hay datos y permite pedir más, por semanas. */
+function barraCobertura(cols, recargar) {
+  if (cols.every(completo)) return null;
+  const desde = cols.map(desdeDe).filter(Boolean).sort().pop();
+  const [a, m, d] = desde.split("-");
+  return el("div", { class: "fila cobertura" },
+    el("span", { class: "nota", text: `Mostrando desde el ${d}/${m}/${a}, más los documentos pendientes. Lo anterior se carga por semanas, solo si lo necesita.` }),
+    boton({ t: "Cargar semana anterior", on: async () => { if (await semanaAnterior(cols)) recargar(); } }),
+    boton({ t: "Cargar todo", on: async () => {
+      if (await confirmar("Esto descarga TODO el historial de esta pantalla una sola vez (pueden ser miles de lecturas de Firebase).\nNormalmente basta con 'Cargar semana anterior'.\n¿Continuar?", "Cargar todo") && await cargarTodo(cols)) recargar();
+    } }));
+}
 function pestanas(defs) {
   const barra = el("div", { class: "pestanas" });
   const cont = el("div");
@@ -722,6 +803,10 @@ function ventanaExportar(titulo, tipos, generar) {
     { t: "Cancelar", on: c => c() },
     { t: "Descargar Excel", tipo: "pri", on: async c => {
       if (!d.value || !h.value || d.value > h.value) return aviso("Revise el rango de fechas.", "alerta");
+      const t = normalizar(titulo);
+      const cols = t.includes("bascula") ? ["bascula"] : t.includes("remision") ? ["remisiones"] : t.includes("caja") ? ["facturas", "pagos"]
+        : (t.includes("venta") || t.includes("compra")) ? ["facturas"] : ["pagos"];
+      if (!await asegurarDesde(cols, d.value)) return;
       const [nombre, enc, filas] = generar(d.value, h.value, tipo);
       c();
       await exportarExcel(`${nombre}_${d.value}_a_${h.value}`, enc, filas);
@@ -758,10 +843,14 @@ const fuenteTerceros = () => lista("terceros").map(t => [t.id, `${t.id}  ·  ${t
 const fuenteEmpresas = () => empresas().map(e => [e, e]);
 const fuenteGrupos = () => lista("grupos").sort((a, b) => String(a.codigo).localeCompare(String(b.codigo))).map(g => [g.nombre, `${g.codigo}  ·  ${g.nombre}`]);
 
-function siguiente(c, filtro = () => true, campo = "consecutivo") {
-  let m = 0;
+const cont = () => obt("contadores", "global") || {};
+/* Siguiente consecutivo. Con tx, deja anotado el número usado en la nube (para equipos que solo tienen la última semana). */
+function siguiente(c, filtro = () => true, campo = "consecutivo", clave = c, tx = null) {
+  let m = num(cont()[clave]);
   for (const r of DB[c].values()) if (filtro(r)) m = Math.max(m, num(r[campo]));
-  return m + 1;
+  const n = m + 1;
+  if (tx) tx.upd("contadores", "global", { [clave]: n });
+  return n;
 }
 
 /* ---------- Inventario PEPS ---------- */
@@ -855,7 +944,7 @@ function ajustarDoc(tx, c, id, campoSaldo, delta) {
 function registrarPago(tx, p) {
   const { mod, ter, valor, empresa, grupo, obs = "", refs = "", forma = "CAJA" } = p;
   const caja = num(p.caja), bancos = num(p.bancos), cruce = num(p.cruce);
-  const numero = p.numero || siguiente("pagos", x => x.tipo === mod);
+  const numero = p.numero || siguiente("pagos", x => x.tipo === mod, "consecutivo", `pag_${mod}`, tx);
   const aplicado = [];
   let resta = valor;
   for (const d of resolverDocs(mod, refs)) {
@@ -870,10 +959,12 @@ function registrarPago(tx, p) {
     tipo: mod, id_factura: refs, fecha: p.fecha || ahora(), tercero_id: ter, valor, empresa, observacion: obs,
     grupo_contable: grupo, consecutivo: numero, forma_pago: forma, valor_caja: caja, valor_bancos: bancos,
     valor_cruce: cruce, aplicado, prestamo });
+  ajustarBaseCaja(tx, p.fecha || ahora(), efectoPago(obt("pagos", id)));
   return { id, numero };
 }
 /* Deshace exactamente lo que hizo registrarPago (también entiende pagos antiguos importados). */
 function revertirPago(tx, pago) {
+  ajustarBaseCaja(tx, pago.fecha, -efectoPago(pago));
   if (Array.isArray(pago.aplicado)) {
     for (const a of pago.aplicado) if (obt(a.c, a.id)) ajustarDoc(tx, a.c, a.id, a.campo, a.m);
   } else {
@@ -895,8 +986,35 @@ function revertirPago(tx, pago) {
   tx.del("pagos", pago._id);
 }
 
+/* Antes de borrar o editar: trae de la nube los documentos relacionados que este equipo no tenga
+   (lotes, facturas abonadas, remisiones). Son pocas lecturas y evitan saldos mal devueltos. */
+async function prepararPago(p) {
+  if (!p) return;
+  if (Array.isArray(p.aplicado)) return traerIds(p.aplicado.map(a => [a.c, a.id]));
+  for (const ref of separarRefs(p.id_factura)) {
+    const m = ref.match(/^(.*?)-?\s*#?(\d+)$/); if (!m || !navigator.onLine) continue;
+    const pref = m[1].toUpperCase().replace(/-$/, "").trim(), n = Number(m[2]);
+    try {
+      if (pref === "MANUAL") { if (!lista("cxc").some(x => num(x.num) === n)) await traerDonde("cxc", "num", "==", n); }
+      else if (pref === "DOC") { if (!lista("docs_pp").some(x => num(x.consecutivo) === n)) await traerDonde("docs_pp", "consecutivo", "==", n); }
+      else if (!lista("facturas").some(x => num(x.consecutivo) === n)) await traerDonde("facturas", "consecutivo", "==", n);
+    } catch (e) { console.warn(e); }
+  }
+}
+async function prepararFactura(f) {
+  if (!f) return;
+  await traerIds([...(f.consumo || []).map(c => ["lotes", c.lote]), ...(f.items || []).filter(i => i.lote).map(i => ["lotes", i.lote]),
+    ["remisiones", f.id_remision]]);
+}
+async function prepararRemision(r) {
+  await traerIds((r.consumo || []).map(c => ["lotes", c.lote]));
+  if (navigator.onLine) { try { await traerDonde("pagos", "id_factura", "==", `REM-${r.consecutivo}`); } catch (e) {} }
+  for (const p of lista("pagos")) if (String(p.id_factura).toUpperCase() === `REM-${r.consecutivo}`) await prepararPago(p);
+}
+
 /* ---------- Facturas ---------- */
 function revertirFactura(tx, f) {
+  ajustarBaseCaja(tx, f.fecha, -efectoFactura(f));
   if (f.tipo === "VENTA") {
     if (Array.isArray(f.consumo)) revertirConsumo(tx, f.consumo);
     else for (const it of f.items || []) {          // Facturas antiguas
@@ -919,7 +1037,7 @@ function guardarFactura({ modo, ter, empresa, ref, metodo, obs, carrito, edit, i
     revertirFactura(tx, vieja);
     id = vieja._id; numero = vieja.consecutivo; fecha = vieja.fecha; idRem = vieja.id_remision;
     if (vieja.metodo_pago === "CREDITO") pagado = Math.max(num(vieja.total) - num(vieja.saldo), 0);
-  } else { numero = siguiente("facturas", f => f.tipo === modo); fecha = ahora(); }
+  } else { numero = siguiente("facturas", f => f.tipo === modo, "consecutivo", `fac_${modo}`, tx); fecha = ahora(); }
   const subtotal = carrito.reduce((s, i) => s + i.sub, 0), impuesto = carrito.reduce((s, i) => s + (i.imp || 0), 0);
   const total = subtotal + impuesto;
   const items = [], consumo = [];
@@ -938,6 +1056,7 @@ function guardarFactura({ modo, ter, empresa, ref, metodo, obs, carrito, edit, i
     impuesto_total: impuesto, numero_interno: ref, empresa, id_remision: idRem || null, items,
     consumo: modo === "VENTA" ? consumo : null });
   if (modo === "VENTA" && idRem) tx.upd("remisiones", idRem, { estado: "FACTURADO" });
+  ajustarBaseCaja(tx, fecha, efectoFactura(obt("facturas", id)));
   tx.commit();
   return { id, numero };
 }
@@ -975,7 +1094,40 @@ function movimientosCaja() {
   }
   return m.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
 }
-const saldoCaja = () => movimientosCaja().reduce((s, m) => s + m[3] - m[4], 0);
+const efectoFactura = f => f && f.metodo_pago === "EFECTIVO" ? (f.tipo === "VENTA" ? num(f.total) : -num(f.total)) : 0;
+const efectoPago = p => p ? (p.tipo === "INGRESOS" ? num(p.valor_caja) : -num(p.valor_caja)) : 0;
+/* Saldo de caja = saldo base (movimientos antes de "caja_hasta", guardado en la nube) + movimientos desde esa fecha.
+   Devuelve null si este equipo no tiene los movimientos necesarios. */
+function saldoCaja() {
+  const c = cont(), hasta = c.caja_hasta;
+  const todos = completo("facturas") && completo("pagos");
+  if (todos) return movimientosCaja().reduce((s, m) => s + m[3] - m[4], 0);   // historial completo: cálculo exacto
+  if (!hasta || [desdeDe("facturas"), desdeDe("pagos")].some(d => d && d > hasta)) return null;
+  return num(c.caja_base) + movimientosCaja().filter(m => String(m[0]) >= hasta).reduce((s, m) => s + m[3] - m[4], 0);
+}
+/* Al editar o borrar un documento anterior a "caja_hasta", el saldo base se ajusta. */
+function ajustarBaseCaja(tx, fecha, efecto) {
+  const hasta = cont().caja_hasta;
+  if (efecto && hasta && String(fecha) < hasta) tx.upd("contadores", "global", { caja_base: INC(efecto) });
+}
+/* Un equipo con todo el historial recalcula el saldo base y los consecutivos (1 escritura, solo si cambian). */
+function recalcularTotales(forzar) {
+  if (!HIST.every(completo)) { if (forzar) aviso("Este equipo no tiene todo el historial cargado.", "alerta"); return; }
+  const hasta = haceDias(DIAS_INICIALES);
+  const base = movimientosCaja().filter(m => String(m[0]) < hasta).reduce((s, m) => s + m[3] - m[4], 0);
+  const n = { caja_hasta: hasta, caja_base: Math.round(base * 100) / 100 };
+  const max = (c, f, campo = "consecutivo") => lista(c).filter(f).reduce((m, r) => Math.max(m, num(r[campo])), 0);
+  n.fac_VENTA = max("facturas", f => f.tipo === "VENTA"); n.fac_COMPRA = max("facturas", f => f.tipo === "COMPRA");
+  n.pag_INGRESOS = max("pagos", p => p.tipo === "INGRESOS"); n.pag_PAGOS = max("pagos", p => p.tipo === "PAGOS");
+  n.bascula = max("bascula", () => true); n.remisiones = max("remisiones", () => true); n.docs_pp = max("docs_pp", () => true);
+  n.cxc = max("cxc", () => true, "num"); n.arqueos = max("arqueos", () => true, "num");
+  const c = cont();
+  const cambia = Object.entries(n).some(([k, v]) => k === "caja_hasta" ? c[k] !== v : (k === "caja_base" ? Math.abs(num(c[k]) - v) > 0.5 : num(c[k]) < v));
+  if (!cambia && !forzar) return;
+  for (const k of Object.keys(n)) if (k !== "caja_hasta" && k !== "caja_base") n[k] = Math.max(n[k], num(c[k]));
+  const tx = new Tx(); tx.set("contadores", "global", n); tx.commit();
+  if (forzar) aviso("Totales recalculados.");
+}
 
 /* ---------- Contabilidad: se calcula a partir de los documentos ---------- */
 function asientos() {
@@ -1067,7 +1219,7 @@ function verInicio() {
   const porPagar = lista("facturas").filter(f => f.tipo === "COMPRA").reduce((s, f) => s + num(f.saldo), 0) + lista("docs_pp").reduce((s, d) => s + num(d.saldo), 0);
   const caja = saldoCaja();
   v.append(el("div", { class: "resumen" },
-    el("div", {}, el("b", { class: "num", text: fmt(caja) }), el("span", { text: "Efectivo en caja" })),
+    el("div", {}, el("b", { class: "num", text: caja === null ? "—" : fmt(caja) }), el("span", { text: "Efectivo en caja" })),
     el("div", {}, el("b", { class: "num", text: fmtK(kgHoy, 0) + " kg" }), el("span", { text: "Pesado hoy en báscula" })),
     el("div", {}, el("b", { class: "num", text: fmt(comprasHoy) }), el("span", { text: "Compras de hoy" })),
     el("div", {}, el("b", { class: "num", text: fmt(ventasHoy) }), el("span", { text: "Ventas de hoy" })),
@@ -1131,6 +1283,7 @@ function verBascula() {
     { t: "Imprimir tiquete", on: () => { const s = pedirSel(t); s && imprimirTiquete(s); } },
     { t: "Borrar", tipo: "peligro", on: async () => {
       const s = pedirSel(t); if (!s) return;
+      if (navigator.onLine) { try { await traerDonde("remisiones", "id_bascula", "==", s._id); } catch (e) {} }
       const rem = lista("remisiones").find(r => r.id_bascula === s._id);
       if (rem) return aviso(`Este pesaje está usado en la remisión #${rem.consecutivo}. Anúlela primero.`, "error");
       if (await pedirClave() && await confirmar(`¿Borrar el pesaje #${s.consecutivo}?`)) { const tx = new Tx(); tx.del("bascula", s._id); tx.commit(); verBascula(); }
@@ -1141,6 +1294,7 @@ function verBascula() {
         b.tercero_id, nomTercero(b.tercero_id), b.proveedor_id, b.proveedor_id ? nomTercero(b.proveedor_id) : "", b.producto_cod,
         producto(b.producto_cod)?.nombre || "", num(b.peso_lleno), num(b.peso_vacio), num(b.peso_neto), b.estado, b.observaciones || ""])]) },
   ]);
+  v.append(barraCobertura(["bascula"], verBascula) || "");
   const filas = lista("bascula").sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
   const t = tabla({ filas, ph: "Buscar placa, conductor, proveedor, producto…", onDbl: r => r.estado === "PENDIENTE" ? formBascula(r) : imprimirTiquete(r), cols: [
     { t: "N°", f: r => "#" + r.consecutivo, a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Placa", k: "placa", a: "c" },
@@ -1181,7 +1335,7 @@ function formBascula(b = null) {
     const tx = new Tx();
     const datos = { fecha: fecha.value.trim() || ahora(), placa: placa.value.trim().toUpperCase(), tercero_id: cond.get(), proveedor_id: prov.get(),
       producto_cod: prod.get(), peso_lleno: L, peso_vacio: V, peso_neto: L - V, observaciones: obs.value.trim(), estado,
-      consecutivo: b?.consecutivo || siguiente("bascula") };
+      consecutivo: b?.consecutivo || siguiente("bascula", undefined, undefined, "bascula", tx) };
     const id = tx.set("bascula", b?._id, datos); tx.commit();
     aviso(`Pesaje #${datos.consecutivo} guardado (${estado}).`);
     verBascula();
@@ -1249,7 +1403,7 @@ function verRemisiones() {
       const s = pedirSel(t); if (!s) return;
       if (s.estado === "FACTURADO") return aviso("No se puede anular una remisión facturada. Borre primero la factura.", "error");
       if (await pedirClave() && await confirmar("El material vuelve al inventario y se reversa el anticipo (si lo hubo).\n¿Anular la remisión?")) {
-        anularRemision(s); aviso(`Remisión #${s.consecutivo} anulada.`); verRemisiones();
+        await prepararRemision(s); anularRemision(s); aviso(`Remisión #${s.consecutivo} anulada.`); verRemisiones();
       } } },
     { t: "Exportar a Excel", on: () => ventanaExportar("Exportar remisiones", [["G", "Lista de remisiones"], ["D", "Detallado por material"]], (d, h, tipo) => {
       const rs = lista("remisiones").filter(r => enRango(r.fecha, d, h)).sort((a, b) => num(a.consecutivo) - num(b.consecutivo));
@@ -1260,6 +1414,7 @@ function verRemisiones() {
           materialesRem(r), num(r.cantidad), num(r.anticipo), r.estado, r.observaciones || ""])];
     }) },
   ]);
+  v.append(barraCobertura(["remisiones"], verRemisiones) || "");
   const t = tabla({ filas: lista("remisiones").sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirRemision,
     ph: "Cliente, conductor, material, placa…", extra: r => r.placa, cols: [
       { t: "N°", f: r => "#" + r.consecutivo, a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" },
@@ -1322,7 +1477,7 @@ function formRemision() {
     const tot = items.reduce((s, i) => s + i.cant, 0);
     const seguir = () => {
       const tx = new Tx();
-      const cons = siguiente("remisiones"), fecha = ahora();
+      const cons = siguiente("remisiones", undefined, undefined, "remisiones", tx), fecha = ahora();
       const consumo = items.flatMap(i => salidaPEPS(tx, i.cod, i.cant));
       const id = tx.set("remisiones", null, { consecutivo: cons, fecha, id_bascula: idBascula, cliente_id: cliente, conductor_id: conductor,
         producto_nom: items.map(i => i.nom).join(", "), cantidad: tot, observaciones: obs.value.trim(), estado: "PENDIENTE",
@@ -1376,17 +1531,18 @@ function verFacturas(modo, soloCredito = false) {
   const v = vista(modo === "VENTA" ? "Ventas" : "Compras", [
     { t: modo === "VENTA" ? "Nueva venta" : "Nueva compra", tipo: "pri", on: () => formFactura(modo) },
     { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirFactura(s); } },
-    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) formFactura(modo, s); } },
+    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) { await prepararFactura(s); formFactura(modo, s); } } },
     { t: "Borrar", tipo: "peligro", on: async () => {
       const s = pedirSel(t); if (!s || !await pedirClave()) return;
       const abonado = s.metodo_pago === "CREDITO" ? num(s.total) - num(s.saldo) : 0;
       if (await confirmar(`¿Borrar la ${modo.toLowerCase()} #${s.consecutivo}?\nSe devuelve el inventario.` +
         (abonado > 0 ? `\n\nTiene abonos por ${fmt(abonado)}. Esos recibos no se borran; revíselos en Ingresos/Pagos.` : ""))) {
-        borrarFactura(s); aviso("Factura borrada."); verFacturas(modo, soloCredito);
+        await prepararFactura(s); borrarFactura(s); aviso("Factura borrada."); verFacturas(modo, soloCredito);
       } } },
     { t: soloCredito ? "Ver todas" : "Solo créditos pendientes", on: () => verFacturas(modo, !soloCredito) },
     { t: "Exportar a Excel", on: () => exportarFacturas(modo) },
   ]);
+  v.append(barraCobertura(["facturas"], () => verFacturas(modo, soloCredito)) || "");
   const filas = lista("facturas").filter(f => f.tipo === modo && (!soloCredito || num(f.saldo) > 0))
     .sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
   const t = tabla({ filas, onDbl: imprimirFactura, ph: "N° factura, tercero, ID, observación…", extra: f => (f.items || []).map(i => i.nom).join(" "), cols: [
@@ -1624,11 +1780,29 @@ function verTerceros() {
     { t: "Saldo global", a: "r", f: x => fmt(saldos.get(String(x.id)) || 0), cls: x => (saldos.get(String(x.id)) || 0) < 0 ? "neg" : "" }] });
   v.append(el("p", { class: "nota", text: "Saldo global: positivo = nos debe; negativo = le debemos. Doble clic para ver todos sus movimientos." }), t.el);
 }
+const historialTercero = new Set();
+async function cargarHistorialTercero(id) {
+  const sid = String(id);
+  if (historialTercero.has(sid) || ["facturas", "pagos", "bascula", "remisiones"].every(completo)) return true;
+  if (!navigator.onLine) { aviso("Sin internet solo se ve lo que ya está cargado en este equipo.", "alerta"); return false; }
+  try {
+    await traerDonde("facturas", "tercero_id", "==", sid);
+    await traerDonde("pagos", "tercero_id", "==", sid);
+    await traerDonde("bascula", "tercero_id", "==", sid);
+    await traerDonde("bascula", "proveedor_id", "==", sid);
+    await traerDonde("remisiones", "cliente_id", "==", sid);
+    await traerDonde("remisiones", "conductor_id", "==", sid);
+    historialTercero.add(sid); return true;
+  } catch (e) { aviso("No se pudo cargar el historial: " + e.message, "error"); return false; }
+}
 function verPerfil(id) {
   const t = tercero(id); if (!t) return;
   const saldo = saldoTercero(id);
   const v = vista(t.nombre, [{ t: "Volver", on: verTerceros }, { t: "Editar datos", on: () => formTercero(t, "", () => verPerfil(id)) },
     { t: "Cuentas abiertas", on: () => estadoCuenta(id) }, { t: "Historial total", on: () => historialTotal(id) }]);
+  if (!historialTercero.has(String(id)) && !["facturas", "pagos", "bascula", "remisiones"].every(completo))
+    v.append(el("div", { class: "fila cobertura" }, el("span", { class: "nota", text: "Se muestran los movimientos recientes de este tercero." }),
+      boton({ t: "Cargar todo el historial de este tercero", on: async () => { if (await cargarHistorialTercero(id)) verPerfil(id); } })));
   v.append(el("div", { class: "caja fila", style: "justify-content:space-between" },
     el("div", {}, el("div", { text: `ID ${t.id} · Tel ${t.telefono || "---"} · ${t.direccion || "Sin dirección"}` }),
       el("div", { class: "nota", text: `Préstamos / anticipos: ${fmt(t.saldo_prestamo)}` })),
@@ -1667,7 +1841,8 @@ function estadoCuenta(id) {
   f.sort((a, b) => String(a[0]).localeCompare(b[0]));
   reporteTercero("Estado de cuentas abiertas", id, f, `Saldo global neto: ${fmt(saldoTercero(id))}`);
 }
-function historialTotal(id) {
+async function historialTotal(id) {
+  if (!await cargarHistorialTercero(id)) return;
   const sid = String(id), f = [];
   lista("facturas").filter(x => String(x.tercero_id) === sid).forEach(x => f.push([x.fecha, `${x.tipo === "VENTA" ? "FV" : "FC"}-${x.consecutivo}`,
     x.tipo === "VENTA" ? "Venta realizada" : "Compra realizada", x.tipo === "VENTA" ? num(x.total) : -num(x.total)]));
@@ -1759,11 +1934,11 @@ function verPagos(mod) {
     { t: mod === "INGRESOS" ? "Nuevo ingreso" : "Nuevo pago", tipo: "pri", on: () => formPago(mod) },
     { t: mod === "INGRESOS" ? "Cuentas por cobrar" : "Cuentas por pagar", on: () => verPendientes(mod) },
     { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirPago(s); } },
-    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) formPago(mod, s); } },
+    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) { await prepararPago(s); formPago(mod, s); } } },
     { t: "Borrar", tipo: "peligro", on: async () => {
       const s = pedirSel(t); if (!s || !await pedirClave()) return;
       if (await confirmar(`¿Borrar el ${refPago(mod, s.consecutivo)}?\nSe devuelven los saldos de los documentos que abonó.`)) {
-        const tx = new Tx(); revertirPago(tx, s); tx.commit(); aviso("Registro borrado."); verPagos(mod);
+        await prepararPago(s); const tx = new Tx(); revertirPago(tx, s); tx.commit(); aviso("Registro borrado."); verPagos(mod);
       } } },
     { t: "Exportar a Excel", on: () => ventanaExportar(`Exportar ${mod === "INGRESOS" ? "ingresos" : "pagos y gastos"}`,
       [["G", "Lista de registros"], ["R", "Resumen por grupo contable"]], (d, h, tipo) => {
@@ -1779,6 +1954,7 @@ function verPagos(mod) {
           num(p.valor_caja), num(p.valor_bancos), num(p.valor_cruce), p.id_factura || "", p.observacion || ""])];
     }) },
   ]);
+  v.append(barraCobertura(["pagos"], () => verPagos(mod)) || "");
   const t = tabla({ filas: lista("pagos").filter(p => p.tipo === mod).sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirPago,
     ph: "Tercero, empresa, grupo, documento…", extra: p => p.tercero_id, cols: [
       { t: "N°", f: p => refPago(p.tipo, p.consecutivo) }, { t: "Fecha", k: "fecha" }, { t: "Tercero", f: p => nomTercero(p.tercero_id) },
@@ -1907,16 +2083,19 @@ function planCuentas(alElegir) {
 function verCaja() {
   const v = vista("Caja (efectivo)", [{ t: "Exportar a Excel", on: () => ventanaExportar("Exportar movimientos de caja", [["G", "Movimientos"]], (d, h) =>
     ["Caja", ["Fecha", "Movimiento", "Detalle", "Entrada", "Salida"], movimientosCaja().filter(m => enRango(m[0], d, h)).reverse().map(m => [m[0], m[1], m[2], m[3], m[4]])]) }]);
+  v.append(barraCobertura(["facturas", "pagos"], verCaja) || "");
   const movs = movimientosCaja();
-  const saldo = movs.reduce((s, m) => s + m[3] - m[4], 0);
+  const saldo = saldoCaja();
   v.append(el("div", { class: "caja", style: "text-align:center" }, el("div", { class: "nota", text: "Efectivo disponible en caja" }),
-    el("div", { class: "total-grande num " + (saldo >= 0 ? "" : "neg"), style: "font-size:42px", text: fmt(saldo) })));
+    saldo === null ? el("p", { class: "alerta", text: "Este equipo aún no tiene el saldo base de caja. Abra el programa en el equipo principal o use 'Cargar todo'." })
+      : el("div", { class: "total-grande num " + (saldo >= 0 ? "" : "neg"), style: "font-size:42px", text: fmt(saldo) })));
   v.append(tabla({ filas: movs, ph: "Movimiento, documento, tercero, fecha…", cols: [{ t: "Fecha", k: 0 }, { t: "Movimiento", k: 1 }, { t: "Detalle", k: 2 },
     { t: "Entrada", a: "r", f: m => m[3] ? fmt(m[3]) : "" }, { t: "Salida", a: "r", f: m => m[4] ? fmt(m[4]) : "" }] }).el);
 }
 const DENOM = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100];
 function verArqueos() {
   const v = vista("Arqueo de caja", [{ t: "Nuevo cierre", tipo: "pri", on: formArqueo }, { t: "Reimprimir", on: () => { const s = pedirSel(t); s && imprimirArqueo(s); } }]);
+  v.append(barraCobertura(["arqueos"], verArqueos) || "");
   const t = tabla({ filas: lista("arqueos").sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: imprimirArqueo, cols: [
     { t: "N°", k: "num", a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Sistema", a: "r", f: r => fmt(r.saldo_sistema) },
     { t: "Contado", a: "r", f: r => fmt(r.saldo_fisico) }, { t: "Diferencia", a: "r", f: r => fmt(r.diferencia), cls: r => Math.abs(num(r.diferencia)) < 0.5 ? "pos" : num(r.diferencia) > 0 ? "" : "neg" },
@@ -1924,8 +2103,9 @@ function verArqueos() {
   v.append(t.el);
 }
 function formArqueo() {
-  const v = vista("Nuevo cierre de caja", [{ t: "Volver", on: verArqueos }]);
   const sistema = saldoCaja();
+  if (sistema === null) return aviso("Este equipo no tiene el saldo base de caja. Haga el cierre desde el equipo principal, o en Caja use 'Cargar todo'.", "error");
+  const v = vista("Nuevo cierre de caja", [{ t: "Volver", on: verArqueos }]);
   const ins = DENOM.map(d => [d, entrada({ type: "number", min: 0, value: 0, style: "width:90px" }), el("span", { class: "num" })]);
   const fis = el("div", { class: "total-grande num" }), dif = el("div", { class: "total-grande num" });
   let contado = 0;
@@ -1947,7 +2127,7 @@ function formArqueo() {
       el("div", { style: "margin-top:18px" }, boton({ t: "Cerrar caja y guardar", tipo: "pri grande", on: async () => {
         if (!await confirmar(`¿Cerrar caja?\nSistema: ${fmt(sistema)}\nContado: ${fmt(contado)}`)) return;
         const tx = new Tx();
-        const id = tx.set("arqueos", null, { num: siguiente("arqueos", () => true, "num"), fecha: ahora(true), saldo_sistema: sistema, saldo_fisico: contado,
+        const id = tx.set("arqueos", null, { num: siguiente("arqueos", () => true, "num", "arqueos", tx), fecha: ahora(true), saldo_sistema: sistema, saldo_fisico: contado,
           diferencia: contado - sistema, detalles: ins.filter(([, i]) => num(i.value) > 0).map(([d, i]) => `${num(i.value)}x${d}`).join(", "),
           usuario: auth?.currentUser?.email || "ADMIN" });
         tx.commit(); aviso("Cierre guardado."); verArqueos(); imprimirArqueo(obt("arqueos", id));
@@ -1973,6 +2153,7 @@ function verCxc() {
       formPago("INGRESOS", null, { tercero_id: s.cliente, id_factura: `MANUAL-${s.num}`, valor: num(s.saldo_pendiente), empresa: s.empresa,
         grupo_contable: "CTAS POR COBRAR", observacion: `Abono cuenta manual #${s.num}` }); } },
   ]);
+  v.append(barraCobertura(["cxc"], verCxc) || "");
   const t = tabla({ filas: lista("cxc").sort((a, b) => num(b.num) - num(a.num)), ph: "Cliente, concepto, empresa…", cols: [
     { t: "N°", k: "num", a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" }, { t: "Cliente", f: c => nomTercero(c.cliente) },
     { t: "Concepto", k: "concepto" }, { t: "Total", a: "r", f: c => fmt(c.valor_total) }, { t: "Saldo", a: "r", f: c => fmt(c.saldo_pendiente) },
@@ -1987,7 +2168,7 @@ function formCxc(alGuardar) {
     { t: "Guardar", tipo: "pri", on: c => {
       if (!tercero(cli.get()) || num(val.value) <= 0) return aviso("Cliente válido y valor son obligatorios.", "alerta");
       const tx = new Tx();
-      tx.set("cxc", null, { num: siguiente("cxc", () => true, "num"), fecha: ahora(), cliente: cli.get(), concepto: con.value.trim(),
+      tx.set("cxc", null, { num: siguiente("cxc", () => true, "num", "cxc", tx), fecha: ahora(), cliente: cli.get(), concepto: con.value.trim(),
         empresa: emp.value, valor_total: num(val.value), saldo_pendiente: num(val.value), estado: "PENDIENTE" });
       tx.commit(); c(); aviso("Cuenta creada."); alGuardar && alGuardar();
     } }]);
@@ -1995,6 +2176,7 @@ function formCxc(alGuardar) {
 function verDocsPP() {
   const v = vista("Documentos por pagar", [{ t: "Nuevo documento", tipo: "pri", on: () => formDocPP(verDocsPP) },
     { t: "Pagar seleccionado", on: () => { const s = pedirSel(t); if (s && num(s.saldo) > 0) formPago("PAGOS", null, { tercero_id: s.tercero_id, id_factura: `DOC-${s.consecutivo}`, valor: num(s.saldo), empresa: s.empresa, grupo_contable: "CUENTAS POR PAGAR" }); } }]);
+  v.append(barraCobertura(["docs_pp"], verDocsPP) || "");
   const t = tabla({ filas: lista("docs_pp").sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), ph: "Tercero, concepto, empresa…", cols: [
     { t: "N°", f: d => "#" + d.consecutivo, a: "c" }, { t: "Fecha", k: "fecha" }, { t: "Empresa", k: "empresa" }, { t: "Tercero", f: d => nomTercero(d.tercero_id) },
     { t: "Concepto", k: "concepto" }, { t: "Total", a: "r", f: d => fmt(d.monto_total) }, { t: "Saldo", a: "r", f: d => fmt(d.saldo) },
@@ -2009,7 +2191,7 @@ function formDocPP(alGuardar) {
     { t: "Guardar", tipo: "pri", on: c => {
       if (!tercero(ter.get()) || num(val.value) <= 0) return aviso("Proveedor válido y valor son obligatorios.", "alerta");
       const tx = new Tx();
-      tx.set("docs_pp", null, { consecutivo: siguiente("docs_pp"), fecha: ahora(), tercero_id: ter.get(), concepto: con.value.trim(),
+      tx.set("docs_pp", null, { consecutivo: siguiente("docs_pp", undefined, undefined, "docs_pp", tx), fecha: ahora(), tercero_id: ter.get(), concepto: con.value.trim(),
         monto_total: num(val.value), saldo: num(val.value), estado: "PENDIENTE", empresa: emp.value });
       tx.commit(); c(); aviso("Documento registrado."); alGuardar && alGuardar();
     } }]);
@@ -2028,7 +2210,8 @@ function verContabilidad() {
       ["Fecha", "Documento", "Cuenta", "Nombre cuenta", "Débito", "Crédito", "Detalle"],
       [...datos.periodo].sort((a, b) => String(a.fecha).localeCompare(b.fecha)).map(a => [a.fecha, a.ref, a.cta, a.nom, a.deb, a.cre, a.det])) }]);
   v.append(el("div", { class: "caja fila" }, campo("Desde", ini), campo("Hasta", fin), campo("Empresa", emp)), cont);
-  function generar() {
+  async function generar() {
+    if (!await asegurarDesde(["facturas", "pagos", "docs_pp"], ini.value)) return;
     const fi = ini.value + " 00:00", ff = fin.value + " 23:59", e = emp.value;
     const A = asientos().filter(a => a.emp === e);
     const agrupar = (filas) => { const m = new Map();
@@ -2048,7 +2231,11 @@ function verContabilidad() {
       ["Estado de resultados", () => el("div", {}, tabla({ filas: pyg, buscar: false, cols: tCols, onDbl: aux }).el,
         el("p", { text: `Ingresos ${fmt(ingresos)} · Costos y gastos ${fmt(gastos)}` }),
         el("p", { class: "total-grande num " + (ingresos - gastos >= 0 ? "pos" : "neg"), text: `Utilidad del periodo: ${fmt(ingresos - gastos)}` }))],
-      ["Balance general", () => el("div", {}, tabla({ filas: [...bal, { cta: "3605", nom: "RESULTADO DEL EJERCICIO (ACUMULADO)", val: utilAcum }], buscar: false, cols: tCols, onDbl: x => x.cta !== "3605" && aux(x) }).el,
+      ["Balance general", () => !["facturas", "pagos", "docs_pp"].every(completo) ? el("div", { class: "caja" },
+        el("p", { class: "alerta", text: "El balance general suma TODO el historial, y este equipo solo tiene cargado lo reciente." }),
+        el("p", { class: "nota", text: "Puede cargar el historial completo una sola vez (miles de lecturas de Firebase), o ver el balance en el equipo principal, que ya lo tiene." }),
+        boton({ t: "Cargar todo el historial", tipo: "pri", on: async () => { if (await cargarTodo(["facturas", "pagos", "docs_pp"])) generar(); } }))
+        : el("div", {}, tabla({ filas: [...bal, { cta: "3605", nom: "RESULTADO DEL EJERCICIO (ACUMULADO)", val: utilAcum }], buscar: false, cols: tCols, onDbl: x => x.cta !== "3605" && aux(x) }).el,
         el("p", { class: "dato", style: "font-size:18px", text: `Activo ${fmt(act)} · Pasivo + patrimonio ${fmt(pasPat)} · ${Math.abs(act - pasPat) <= 1 ? "Cuadrado" : "Diferencia " + fmt(act - pasPat)}` }))],
       ["Movimientos", () => tabla({ filas: [...periodo].sort((a, b) => String(b.fecha).localeCompare(a.fecha)), ph: "Documento, cuenta, detalle…",
         cols: [{ t: "Fecha", k: "fecha" }, { t: "Doc", k: "ref" }, { t: "Cuenta", k: "cta" }, { t: "Nombre", k: "nom" }, { t: "Débito", a: "r", f: a => fmt(a.deb) }, { t: "Crédito", a: "r", f: a => fmt(a.cre) }, { t: "Detalle", k: "det" }] }).el],
@@ -2097,7 +2284,8 @@ function verCertificados() {
     { t: "Proveedor", f: f => nomTercero(f.tercero_id) }, { t: "Total", a: "r", f: f => fmt(f.total) }, { t: "Kg", a: "r", f: f => fmtK((f.items || []).reduce((s, i) => s + num(i.cant), 0), 0) }] });
   t.el.addEventListener("click", e => { const tr = e.target.closest("tbody tr"); if (!tr) return;
     const f = t.sel(); if (!f) return; marcados.has(f._id) ? marcados.delete(f._id) : marcados.add(f._id); t.pintar(); });
-  ini.onchange = fin.onchange = () => t.setFilas(filas());
+  ini.onchange = fin.onchange = async () => { await asegurarDesde(["facturas"], ini.value); t.setFilas(filas()); };
+  asegurarDesde(["facturas"], ini.value).then(() => t.setFilas(filas()));
   v.append(el("div", { class: "fila" }, campo("Desde", ini), campo("Hasta", fin), el("span", { class: "nota", text: "Clic en una fila para marcarla o desmarcarla." })), t.el);
 }
 function certificadoHTML(f) {
@@ -2152,14 +2340,19 @@ async function verConfig(sinClave = false) {
   v.append(el("div", { class: "caja" }, el("h3", { text: "Consumo de Firebase en este equipo" }),
     el("p", { class: "total-grande num", text: `${lecturasHoy().toLocaleString("es-CO")} lecturas hoy` }),
     el("p", { class: "nota", text: `Ayer: ${num(localStorage.getItem(`lecturas_${proyecto}_${ayer}`)).toLocaleString("es-CO")} lecturas. Plan gratis: 50.000 lecturas al día entre todos los equipos.` }),
-    el("p", { class: "nota", text: "Abrir el programa cuesta unas 14 lecturas más lo que haya cambiado. Lo que más consume: abrirlo en un navegador nuevo o en modo incógnito (descarga todo), y revisar la base de datos en la consola de Firebase." })));
+    el("p", { class: "nota", text: "Abrir el programa cuesta unas 15 lecturas más lo que haya cambiado. En un navegador nuevo se descargan terceros, productos, inventario con existencia, la última semana y lo pendiente; lo anterior se pide por semanas. Lo que más consume: modo incógnito (descarga todo cada vez) y revisar la base de datos en la consola de Firebase." })));
   const conteo = COLS.map(k => `${k}: ${DB[k].size}`).join(" · ");
+  const cob = HIST.every(completo) ? "Historial completo." : "Históricos desde: " + HIST.map(c => `${c} ${completo(c) ? "todo" : cobertura[c]}`).join(" · ");
+  const cj = cont();
   v.append(el("div", { class: "caja" }, el("h3", { text: "Datos y sincronización" }),
     el("p", { class: "nota", text: `Registros en este equipo: ${conteo}` }),
+    el("p", { class: "nota", text: cob }),
+    el("p", { class: "nota", text: cj.caja_hasta ? `Saldo base de caja (antes del ${cj.caja_hasta}): ${fmt(cj.caja_base)}. Lo actualiza solo el equipo que tiene el historial completo.` : "Aún no hay saldo base de caja en la nube." }),
+    HIST.every(completo) ? el("div", { class: "fila" }, boton({ t: "Recalcular totales de caja y consecutivos", on: () => recalcularTotales(true) })) : null,
     el("p", { class: "nota", text: "Sin internet, los cambios se guardan en este equipo y se suben solos al volver la conexión. No borre los datos del navegador mientras haya cambios pendientes." }),
     el("div", { class: "fila" },
       boton({ t: "Importar base de datos del programa de escritorio (.db)", tipo: "pri", on: importarSQLite }),
-      boton({ t: "Descargar respaldo completo (.json)", on: respaldo }))));
+      boton({ t: "Descargar respaldo de lo cargado en este equipo (.json)", on: respaldo }))));
 }
 const verConfigSinClave = () => verConfig(true);
 async function cambiarClave() {
@@ -2263,8 +2456,10 @@ function importarSQLite() {
         txt.textContent = `Subidos ${hechos.toLocaleString("es-CO")} de ${docs.length.toLocaleString("es-CO")}…`;
       }
       // Lo recién subido ya está en este equipo: escuchar solo lo que llegue desde ahora.
-      const ya = Timestamp.fromMillis(Date.now());
-      for (const c of COLS) if (!maxU[c] || maxU[c].toMillis() < ya.toMillis()) maxU[c] = ya;
+      ultimaSync = Timestamp.fromMillis(Date.now());
+      try { localStorage.setItem(`sync_${proyecto}`, String(ultimaSync.toMillis())); } catch (e) {}
+      HIST.forEach(c => cobertura[c] = "TODO"); guardarCob();
+      recalcularTotales(true);
       escucharTodo();
       m.cerrar(); aviso("Importación terminada."); pintarMenu(); ir("Inicio", verInicio);
     } catch (e) { escucharTodo(); m.cerrar(); aviso("La importación se detuvo: " + e.message + ". Puede volver a intentarlo; no se duplica nada.", "error"); }
@@ -2330,7 +2525,7 @@ function iniciar() {
     mostrar("carga");
     if (!await cargarDatos((t, p) => { $("#carga-texto").textContent = t; $("#carga-barra").style.width = p + "%"; })) return;
     const c0 = cfg();
-    if (normalizar(c0.representante).trim() === "CARLOS SAYAGO" || normalizar(c0.cargo_representante).trim() === "coordinador de despachos") {
+    if (normalizar(c0.representante).trim() === "jorge pena" || normalizar(c0.cargo_representante).trim() === "coordinador de despachos") {
       const tx = new Tx(); tx.upd("config", "empresa", { representante: "Carlos Sayago", cargo_representante: "Representante legal" }); tx.commit();
     }
     mostrar("app"); pintarMenu(); ir("Inicio", verInicio); pintarSync();
