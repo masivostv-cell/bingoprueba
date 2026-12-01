@@ -1445,7 +1445,8 @@ function aplicarRemoto(coll,o){
     const local={}; CFG_LOCAL.forEach(k=> local[k]=S.cfg[k]);
     const proyLoc=proyectosTodos(), catLoc=S.cfg.catsGasto||[], reiLoc=String(S.cfg.reinicio||''), reiRem=String(o.reinicio||'');
     S.cfg=Object.assign({},S.cfg,o,local); S.cfg.id='cfg';
-    if(reiRem>reiLoc){ /* el negocio se reinició en otro equipo: se acepta su lista tal cual */ }
+    if(reiRem>reiLoc){ /* el negocio se reinició en otro equipo: se acepta su lista tal cual y se vacía la copia */
+      if(String(S.meta.reinicioVisto||'')<reiRem) setTimeout(()=>aplicarReinicioLocal(reiRem),300); }
     else if(reiRem<reiLoc){ S.cfg.reinicio=reiLoc; S.cfg.proyectos=proyLoc; S.cfg.catsGasto=catLoc; }
     else { S.cfg.proyectos=unirProyectos(Array.isArray(o.proyectos)? o.proyectos : [], proyLoc);
       S.cfg.catsGasto=Array.from(new Set((o.catsGasto||[]).concat(catLoc))); }
@@ -13823,6 +13824,45 @@ function vigilarSubida(titulo){
 }
 window.addEventListener('beforeunload',e=>{ try{ if(S.cfg.fbOn && !S.cfg.prueba && S.outbox && S.outbox.length){ flushIDB&&flushIDB(); e.preventDefault(); e.returnValue='Hay cambios que todavía no han llegado a la nube.'; return e.returnValue; } }catch(er){} });
 
+
+/* ---- borrar DE VERDAD en Firebase (no solo marcar _del) ---- */
+async function fbNombresDe(coll){
+  const hdr=await fbAuthHdr(), out=[]; let ult=null;
+  for(let pag=0; pag<200; pag++){
+    const q={structuredQuery:{from:[{collectionId:coll}], select:{fields:[{fieldPath:'__name__'}]},
+      orderBy:[{field:{fieldPath:'__name__'},direction:'ASCENDING'}], limit:300}};
+    if(ult) q.structuredQuery.startAt={values:[{referenceValue:ult}],before:false};
+    const res=await fbJson(fbUrl('/negocios/'+(S.cfg.fbNegocio||'principal')+':runQuery'),{method:'POST',headers:hdr,body:JSON.stringify(q)});
+    const d=(res||[]).filter(x=>x&&x.document).map(x=>x.document.name);
+    contarLectura(Math.max(1,d.length));
+    d.forEach(n=>out.push(n)); if(d.length<300) break; ult=d[d.length-1];
+  }
+  return out;
+}
+async function fbEliminar(nombres,progreso){
+  const hdr=await fbAuthHdr();
+  for(let i=0;i<nombres.length;i+=400){
+    await fbJson(fbUrl(':commit'),{method:'POST',headers:hdr,body:JSON.stringify({writes:nombres.slice(i,i+400).map(n=>({delete:n}))})});
+    contarEscritura(Math.min(400,nombres.length-i)); if(progreso) progreso(Math.min(nombres.length,i+400));
+  }
+}
+/* otro equipo recibió el aviso de reinicio: vacía su copia y vuelve a bajar lo que quede */
+function aplicarReinicioLocal(rei){
+  if(pulling || syncing) return setTimeout(()=>aplicarReinicioLocal(rei),600);
+  const viejos=COLL.some(k=>k!=='usuarios' && (S[k]||[]).some(o=>String(o.upd||'')<String(rei) && !(k==='imagenes'&&o.id==='logo')));
+  S.meta.reinicioVisto=rei; saveMeta();
+  if(!viejos) return;
+  COLL.forEach(k=>{ if(k==='usuarios') return;
+    (S[k]||[]).forEach(o=>{ if(!(k==='imagenes'&&o.id==='logo')) idbDel(k,o.id); });
+    S[k]=(S[k]||[]).filter(o=>k==='imagenes'&&o.id==='logo'); });
+  /* lo que este equipo tenía sin subir de ANTES del reinicio ya no sirve */
+  S.outbox.filter(o=>o.entidad!=='usuarios' && o.entidad!=='config' && String(o.ts)<String(rei)).forEach(o=>idbDel('outbox',o.id));
+  S.outbox=S.outbox.filter(o=>o.entidad==='usuarios' || o.entidad==='config' || String(o.ts)>=String(rei));
+  S.meta.pull={}; S.meta.pullSrv={}; S.meta.pulso={}; S.meta.cons={venta:0,compra:0}; saveMeta();
+  S.turno=null; try{ LSX.removeItem(claveCopiaProy()); }catch(e){}
+  toast('♻️ El administrador dejó el negocio en cero: se vació la copia de este equipo y se bajan los datos nuevos','warn',9000);
+  setTimeout(()=>pullCloud(true).then(()=>render()).catch(()=>render()),400);
+}
 /* ===================== DEJAR EL NEGOCIO EN CERO =====================
    Borra la información del negocio EN LA NUBE (y en este equipo), para volver
    a empezar. Los usuarios, el nombre, el logo y la licencia se conservan.
@@ -13840,7 +13880,7 @@ function mReiniciarNegocio(){
   const cuenta=g=>g.c.reduce((t,k)=>t+(S[k]||[]).filter(o=>!(k==='imagenes'&&o.id==='logo')).length,0)+(g.k==='proy'? proyectosTodos().length : 0);
   modal({title:'♻️ Dejar el negocio en cero', size:'wide', focus:false,
     body:'<div class="card" style="border-color:var(--bad);margin-bottom:12px"><div class="bd">'+
-        '<b style="color:var(--bad)">Esto borra la información de «'+esc(nom)+'» en la nube y en todos los equipos.</b>'+
+        '<b style="color:var(--bad)">Esto ELIMINA la información de «'+esc(nom)+'» de Firebase; los demás equipos vacían su copia al conectarse.</b>'+
         '<div class="hintx" style="margin-top:4px">Se conservan los usuarios, el nombre, el logo y la licencia. Antes de borrar se descarga un respaldo completo (.json) por si lo necesitas.</div></div></div>'+
       '<b class="tiny">¿Qué borro?</b>'+
       REINICIO_GRUPOS.map(g=>'<label class="row" style="gap:8px;padding:7px 0;border-bottom:1px dashed var(--line)"><input type="checkbox" data-rg="'+g.k+'" checked'+(g.fijo?' disabled':'')+'>'+
@@ -13858,19 +13898,38 @@ function mReiniciarNegocio(){
         try{ const cfg=Object.assign({},S.cfg); delete cfg.prueba; const d={version:1,fecha:now(),motivo:'antes de dejar en cero',cfg:cfg,meta:S.meta};
           COLL.forEach(k=>d[k]=S[k]); const n=normTxt(nom).replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'');
           download('respaldo_antes_de_reiniciar_'+(n||'negocio')+'_'+todayISO()+'.json',JSON.stringify(d),'application/json'); }catch(e){ console.warn(e); }
-        /* 2. borrar en la nube y aquí (cada borrado viaja a Firebase) */
-        let tot=0;
-        sel.forEach(g=>g.c.forEach(k=>{ (S[k]||[]).slice().forEach(o=>{ if(k==='imagenes' && o.id==='logo') return; remove(k,o.id); tot++; }); }));
+        /* 2. borrar DE VERDAD en Firebase, colección por colección */
+        const colls=[].concat(...sel.map(g=>g.c));
+        $('#rg_ok',m).disabled=true; $('#rg_ok',m).textContent='Borrando en Firebase…';
+        const fin=async()=>{
+        let tot=0, nube=0;
+        if(S.cfg.fbOn){
+          try{
+            if(!FB.listo() && !(await fbRestaurarSesion())) throw new Error('Inicia sesión en la nube (Ajustes ▸ Nube) y vuelve a intentar');
+            for(const k of colls){
+              let ns=await fbNombresDe(k); if(k==='imagenes') ns=ns.filter(n=>!/\/imagenes\/logo$/.test(n));
+              $('#rg_ok',m).textContent='Borrando '+k+'… 0/'+ns.length;
+              await fbEliminar(ns,i=>{ $('#rg_ok',m).textContent='Borrando '+k+'… '+i+'/'+ns.length; }); nube+=ns.length;
+            }
+          }catch(e){ console.error(e); $('#rg_ok',m).disabled=false; $('#rg_ok',m).textContent='Borrar y empezar de cero';
+            return toast('No se pudo borrar en Firebase: '+fbErr(e)+'. No se borró nada en este equipo.','bad',10000); }
+        }
+        /* lo de este equipo (sin mandar marcas de borrado: en la nube ya no existen) */
+        S.outbox.filter(o=>colls.indexOf(o.entidad)>=0).forEach(o=>idbDel('outbox',o.id));
+        S.outbox=S.outbox.filter(o=>colls.indexOf(o.entidad)<0);
+        colls.forEach(k=>{ (S[k]||[]).slice().forEach(o=>{ if(k==='imagenes' && o.id==='logo') return; _terSync=true; try{ remove(k,o.id,{sync:false}); } finally{ _terSync=false; } tot++; }); });
         if(sel.some(g=>g.k==='ter')) put('clientes',{id:'cl1',nombre:'Cliente ocasional',doc:'',telefono:'',limite:0,activo:true});
         if(sel.some(g=>g.k==='cta') || !S.cuentas.length) put('cuentas',{id:uid('ct'),nombre:'Caja general',tipo:'caja',medio:'efectivo',saldoInicial:0,activo:true});
         S.turno=null;
         if(sel.some(g=>g.k==='proy')){ S.cfg.proyectos=[]; S.cfg.catsGasto=[]; S.cfg.gastosFijos=[]; ponerProyecto(''); }
         S.cfg.reinicio=now();
         try{ LSX.removeItem(claveCopiaProy()); }catch(e){}
-        S.meta.cons={venta:0,compra:0}; saveMeta(); saveCfg();
+        S.meta.cons={venta:0,compra:0}; S.meta.reinicioVisto=S.cfg.reinicio; saveMeta(); saveCfg();
         closeModal(); go('pos'); render();
-        toast('Negocio en cero: '+num(tot,0)+' registros borrados','ok',7000);
-        vigilarSubida('Borrado del negocio');
+        toast('Negocio en cero: '+num(tot,0)+' registros borrados aquí'+(S.cfg.fbOn? ' y '+num(nube,0)+' documentos eliminados de Firebase' : ''),'ok',9000);
+        vigilarSubida('Reinicio del negocio');
+        };
+        fin();
       };
     }});
 }
