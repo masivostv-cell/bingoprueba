@@ -259,8 +259,8 @@ function el(tag, attrs = {}, ...hijos) {
   return e;
 }
 const num = v => { const n = parseFloat(String(v ?? "").replace(/[$\s]/g, "").replace(/,/g, "")); return isFinite(n) ? n : 0; };
-const fmt = n => "$ " + Math.round(num(n)).toLocaleString("es-CO");
-const fmtK = (n, d = 1) => num(n).toLocaleString("es-CO", { minimumFractionDigits: 0, maximumFractionDigits: d });
+const fmt = n => "$ " + Math.round(num(n)).toLocaleString("en-US");
+const fmtK = (n, d = 1) => num(n).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: d });
 const pad = n => String(n).padStart(2, "0");
 function ahora(seg = false) {
   const d = new Date();
@@ -363,7 +363,7 @@ function pintarSync() {
   if (!navigator.onLine) { s.className = "off"; s.textContent = pendientes ? `Sin internet · ${pendientes} cambio(s) guardados en este equipo` : "Sin internet · trabajando en este equipo"; }
   else if (pendientes || !sincronizadoInicial) { s.className = "pend"; s.textContent = "Sincronizando…"; }
   else { s.className = "ok"; s.textContent = "En línea · todo guardado"; }
-  s.title = `Lecturas de Firebase hoy en este equipo: ${lecturasHoy().toLocaleString("es-CO")}`;
+  s.title = `Lecturas de Firebase hoy en este equipo: ${lecturasHoy().toLocaleString("en-US")}`;
 }
 addEventListener("online", () => { pintarSync(); vigilarPendientes(); });
 addEventListener("offline", pintarSync);
@@ -572,7 +572,46 @@ function boton({ t, on, tipo = "", title, disabled }) {
   return el("button", { class: "btn " + tipo, type: "button", onclick: on, title, disabled }, t);
 }
 const campo = (etiqueta, control, clase = "") => el("label", { class: "campo " + clase }, el("span", { text: etiqueta }), control.el || control);
-const entrada = (attrs = {}) => el("input", attrs);
+/* Campos de números: muestran comas de miles mientras se escribe (1,500,000.5).
+   Para el resto del programa .value sigue devolviendo el número sin comas. */
+const VALOR_NATIVO = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+function conComas(texto) {
+  let t = String(texto ?? "").replace(/[^\d.\-]/g, "");
+  if (!t) return "";
+  const neg = t.startsWith("-"); t = t.replace(/-/g, "");
+  const [ent, ...resto] = t.split(".");
+  const dec = resto.join("");
+  const e = (ent.replace(/^0+(?=\d)/, "") || (t.startsWith(".") ? "0" : "")).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return (neg ? "-" : "") + e + (t.includes(".") ? "." + dec : "");
+}
+function campoNumerico(input) {
+  input.type = "text";
+  input.inputMode = "decimal";
+  input.autocomplete = "off";
+  input.classList.add("num");
+  Object.defineProperty(input, "value", {
+    get() { return VALOR_NATIVO.get.call(this).replace(/,/g, ""); },
+    set(v) { VALOR_NATIVO.set.call(this, conComas(v)); },
+    configurable: true,
+  });
+  input.addEventListener("input", () => {
+    const crudo = VALOR_NATIVO.get.call(input), pos = input.selectionStart ?? crudo.length;
+    const cifrasAntes = crudo.slice(0, pos).replace(/[^\d.\-]/g, "").length;   // posición del cursor en cifras
+    const nuevo = conComas(crudo);
+    VALOR_NATIVO.set.call(input, nuevo);
+    let p = 0, vistas = 0;
+    while (p < nuevo.length && vistas < cifrasAntes) { if (/[\d.\-]/.test(nuevo[p])) vistas++; p++; }
+    try { input.setSelectionRange(p, p); } catch (e) {}
+  });
+  return input;
+}
+const entrada = (attrs = {}) => {
+  if (attrs.type !== "number") return el("input", attrs);
+  const { type, step, min, value, ...resto } = attrs;
+  const i = campoNumerico(el("input", resto));
+  if (value !== undefined && value !== null) i.value = value;
+  return i;
+};
 function selector(opciones, valor) {
   const s = el("select");
   opciones.forEach(o => s.append(el("option", { value: Array.isArray(o) ? o[0] : o, text: Array.isArray(o) ? o[1] : o })));
@@ -770,7 +809,7 @@ async function exportarExcel(nombre, encabezados, filas, hoja = "Datos") {
     const wb = X.utils.book_new();
     X.utils.book_append_sheet(wb, ws, hoja.slice(0, 31));
     X.writeFile(wb, nombre + ".xlsx");
-    aviso(`Excel descargado: ${nombre}.xlsx (${filas.length.toLocaleString("es-CO")} filas)`);
+    aviso(`Excel descargado: ${nombre}.xlsx (${filas.length.toLocaleString("en-US")} filas)`);
   } catch (e) {
     exportarCSV(nombre + ".csv", encabezados, filas);
     aviso("Sin conexión para generar el Excel: se descargó en CSV, que también abre en Excel.", "alerta");
@@ -2338,8 +2377,8 @@ async function verConfig(sinClave = false) {
 
   const ayer = fechaISO(new Date(Date.now() - 864e5));
   v.append(el("div", { class: "caja" }, el("h3", { text: "Consumo de Firebase en este equipo" }),
-    el("p", { class: "total-grande num", text: `${lecturasHoy().toLocaleString("es-CO")} lecturas hoy` }),
-    el("p", { class: "nota", text: `Ayer: ${num(localStorage.getItem(`lecturas_${proyecto}_${ayer}`)).toLocaleString("es-CO")} lecturas. Plan gratis: 50.000 lecturas al día entre todos los equipos.` }),
+    el("p", { class: "total-grande num", text: `${lecturasHoy().toLocaleString("en-US")} lecturas hoy` }),
+    el("p", { class: "nota", text: `Ayer: ${num(localStorage.getItem(`lecturas_${proyecto}_${ayer}`)).toLocaleString("en-US")} lecturas. Plan gratis: 50.000 lecturas al día entre todos los equipos.` }),
     el("p", { class: "nota", text: "Abrir el programa cuesta unas 15 lecturas más lo que haya cambiado. En un navegador nuevo se descargan terceros, productos, inventario con existencia, la última semana y lo pendiente; lo anterior se pide por semanas. Lo que más consume: modo incógnito (descarga todo cada vez) y revisar la base de datos en la consola de Firebase." })));
   const conteo = COLS.map(k => `${k}: ${DB[k].size}`).join(" · ");
   const cob = HIST.every(completo) ? "Historial completo." : "Históricos desde: " + HIST.map(c => `${c} ${completo(c) ? "todo" : cobertura[c]}`).join(" · ");
@@ -2435,7 +2474,7 @@ function importarSQLite() {
       docs = leerSQLite(SQL, new Uint8Array(await file.arrayBuffer()));
     } catch (e) { return aviso("No se pudo leer el archivo: " + e.message, "error"); }
     const resumen = COLS.map(c => [c, docs.filter(d => d[0] === c).length]).filter(x => x[1]);
-    const ok = await confirmar(`Se subirán ${docs.length.toLocaleString("es-CO")} registros a Firebase:\n` + resumen.map(([c, n]) => `• ${c}: ${n.toLocaleString("es-CO")}`).join("\n") +
+    const ok = await confirmar(`Se subirán ${docs.length.toLocaleString("en-US")} registros a Firebase:\n` + resumen.map(([c, n]) => `• ${c}: ${n.toLocaleString("en-US")}`).join("\n") +
       `\n\nLos registros importados antes con el mismo origen se reemplazan; lo creado en el programa web se conserva.` +
       `\nEl plan gratis de Firebase permite unas 20.000 escrituras al día.\n\n¿Importar ahora?`, "Importar");
     if (!ok) return;
@@ -2453,7 +2492,7 @@ function importarSQLite() {
         await b.commit();
         const hechos = Math.min(i + 450, docs.length);
         barra.style.width = (hechos / docs.length * 100) + "%";
-        txt.textContent = `Subidos ${hechos.toLocaleString("es-CO")} de ${docs.length.toLocaleString("es-CO")}…`;
+        txt.textContent = `Subidos ${hechos.toLocaleString("en-US")} de ${docs.length.toLocaleString("en-US")}…`;
       }
       // Lo recién subido ya está en este equipo: escuchar solo lo que llegue desde ahora.
       ultimaSync = Timestamp.fromMillis(Date.now());
