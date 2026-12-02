@@ -976,7 +976,7 @@ function metricasProyecto(id,d1,d2){
     return {id:id, nombre:id? nombreProyecto(id) : 'Todo el negocio', color:(!id||id===PROY_SIN)?'#6b7280':colorProyecto(id),
       facturas:r.vs.length, ventas:round(r.bruto,2), netas:r.ventasNetas, costo:round(r.costo,2), bruta:r.bruta,
       gastos:round(r.totalGastos,2), fijos:round(r.fijos.total,2), compras:round(r.compras,2), otros:otros,
-      neta:round(r.bruta+otros-r.totalGastos-(id?0:r.fijos.total),2),
+      neta:round(r.bruta+r.otrosIngresos-r.totalGastos-(id?0:r.fijos.total),2),
       ticket:r.vs.length? round(r.bruto/r.vs.length,2) : 0, margen:r.ventasNetas? round(r.bruta/r.ventasNetas*100,1) : 0,
       valInv:round(sum(inv,g=>valorInv(g.id)),2), bajo:inv.filter(g=>(Number(g.stock)||0)<=(Number(g.stockMin)||0)).length,
       top:Object.keys(por).map(k=>({n:k,v:por[k]})).sort((a,b)=>b.v-a.v).slice(0,3), dias:dias}; });
@@ -11037,7 +11037,13 @@ function calcConta(d1,d2){
   const pagosFijos=ms.filter(m=>esGasto(m) && esPagoDeFijo(m,fijos.cats));   // ya van en el valor diario
   const gastos=ms.filter(m=>esGasto(m) && !esPagoDeFijo(m,fijos.cats)).concat(_PSW? [] : gastosComidaEmpleados(d1,d2));
   const totalGastos=sum(gastos,m=>m.monto);
-  const neta=round(bruta-fijos.total-totalGastos,2);
+  /* otros ingresos: lo que entra y no es venta (servicios, arriendos cobrados, intereses…) */
+  const ingresosOtros=ms.filter(esOtroIngreso);
+  const otrosIngresos=round(sum(ingresosOtros,m=>m.monto),2);
+  const icat={}; ingresosOtros.forEach(m=>{ const k=m.categoria||'otros'; icat[k]=icat[k]||{valor:0,n:0}; icat[k].valor+=m.monto; icat[k].n++; });
+  const porIngreso=Object.keys(icat).map(k=>({nombre:k,valor:round(icat[k].valor,2),n:icat[k].n})).sort((a,b)=>b.valor-a.valor);
+  const ingresosTotales=round(ventasNetas+otrosIngresos,2);
+  const neta=round(bruta+otrosIngresos-fijos.total-totalGastos,2);
 
   /* por producto: el costo real que se consumió, no el teórico */
   const prods={};
@@ -11095,6 +11101,7 @@ function calcConta(d1,d2){
                egr:sum(ms.filter(m=>m.tipo==='egreso'),m=>m.monto)};
 
   return {d1,d2,vs,cs,ms,bruto,propinas,impuestos,descuentos,ventasNetas,costo,bruta,fijos,pagosFijos,
+          ingresosOtros,otrosIngresos,porIngreso,ingresosTotales,
           gastos,totalGastos,neta,porProducto,porCategoria,porGasto,porGastoTercero,porProveedor,medios,caja,
           proyecto:_PSW? nombreProyecto(_PSWID) : '',
           compras:sum(cs,c=>c.total||0)};
@@ -11144,15 +11151,17 @@ function viewContabilidad(vw){
     const _rp=proyActual()? [] : resumenProyectos(d1,d2);
     const r=conProyecto(proyActual(),()=>calcConta(d1,d2));
     const mrg=r.ventasNetas? round(r.bruta/r.ventasNetas*100,1):0;
-    const mrgN=r.ventasNetas? round(r.neta/r.ventasNetas*100,1):0;
+    const mrgN=r.ingresosTotales? round(r.neta/r.ingresosTotales*100,1):0;
     $('#cbody').innerHTML=
       '<div class="kpis" style="margin-bottom:14px">'+
-        kpi('Ventas netas',money(r.ventasNetas),r.vs.length+' facturas','brand')+
+        kpi('Ingresos totales',money(r.ingresosTotales),'ventas + otros ingresos','brand')+
+        kpi('Ventas netas',money(r.ventasNetas),r.vs.length+' facturas','')+
+        kpi('Otros ingresos',money(r.otrosIngresos),r.ingresosOtros.length+' movimientos','ok')+
         kpi('Costo de ventas',money(r.costo),'costo promedio real','')+
         kpi('Utilidad bruta',money(r.bruta),mrg+'% margen','ok')+
         kpi('Gastos fijos',money(r.fijos.total),r.fijos.dias+' días × '+money(round(r.fijos.diarioTotal,0)),'bad')+
         kpi('Otros gastos',money(r.totalGastos),r.gastos.length+' movimientos','bad')+
-        kpi('Utilidad neta',money(r.neta),mrgN+'% sobre ventas',r.neta>=0?'ok':'bad')+
+        kpi('Utilidad neta',money(r.neta),mrgN+'% de los ingresos',r.neta>=0?'ok':'bad')+
         kpi('Ticket promedio',money(r.vs.length? r.bruto/r.vs.length:0),'','')+
       '</div>'+cardProyectosHTML(_rp)+
       '<div class="grid" style="grid-template-columns:minmax(330px,1fr) minmax(330px,1.4fr);align-items:start">'+
@@ -11164,6 +11173,12 @@ function viewContabilidad(vw){
           linea('Ventas netas',money(r.ventasNetas),{borde:1,fuerte:1})+
           linea('Costo de ventas','−'+money(r.costo),{color:'var(--bad)'})+
           linea('UTILIDAD BRUTA',money(r.bruta),{borde:1,fuerte:1,color:'var(--ok)'})+
+          '<div style="height:8px"></div>'+
+          '<div class="row" style="padding:4px 0"><b>Otros ingresos</b></div>'+
+          (r.porIngreso.length? r.porIngreso.map(g=>linea(g.nombre+' ('+g.n+')','+'+money(g.valor),{sangria:1})).join('')
+            : '<div class="tiny muted" style="padding:0 0 6px 16px">Sin otros ingresos en estas fechas</div>')+
+          linea('Total otros ingresos','+'+money(r.otrosIngresos),{borde:1,color:'var(--ok)'})+
+          linea('INGRESOS TOTALES (ventas netas + otros)',money(r.ingresosTotales),{fuerte:1})+
           '<div style="height:8px"></div>'+
           '<div class="row" style="padding:4px 0"><b>Gastos fijos</b><span class="spacer"></span>'+
             (puedeEditar()?'<button class="btn ghost sm" id="k_fijos">⚙️ Configurar</button>':'')+'</div>'+
@@ -11262,6 +11277,9 @@ function csvConta(r){
   f.push(['Ventas netas',r.ventasNetas]);
   f.push(['Costo de ventas',-r.costo]);
   f.push(['Utilidad bruta',r.bruta]);
+  r.porIngreso.forEach(g=>f.push(['Otro ingreso: '+g.nombre,g.valor,g.n+' mov.']));
+  f.push(['Total otros ingresos',r.otrosIngresos]);
+  f.push(['Ingresos totales (ventas netas + otros)',r.ingresosTotales]);
   r.fijos.items.forEach(x=>f.push(['Gasto fijo: '+x.nombre,-x.valor,x.dias+' dias x '+round(x.diario,0)]));
   f.push(['Total gastos fijos',-r.fijos.total]);
   r.porGasto.forEach(g=>f.push(['Gasto: '+g.nombre,-g.valor,g.n+' mov.',g.parte+'% de los gastos']));
@@ -11303,6 +11321,9 @@ function imprimirInforme(r){
     fila('Ventas netas',money(r.ventasNetas))+
     fila('Costo de ventas','−'+money(r.costo))+
     '<tr class="tot"><td>Utilidad bruta</td><td class="r">'+money(r.bruta)+'</td></tr>'+
+    r.porIngreso.map(g=>fila('Otro ingreso: '+g.nombre,'+'+money(g.valor))).join('')+
+    fila('Total otros ingresos','+'+money(r.otrosIngresos))+
+    '<tr class="tot"><td>Ingresos totales (ventas netas + otros)</td><td class="r">'+money(r.ingresosTotales)+'</td></tr>'+
     r.fijos.items.map(x=>fila('Fijo: '+x.nombre+' ('+x.dias+' días × '+money(round(x.diario,0))+')','−'+money(x.valor))).join('')+
     fila('Total gastos fijos','−'+money(r.fijos.total))+
     r.porGasto.map(g=>fila(g.nombre,'−'+money(g.valor))).join('')+
@@ -11437,7 +11458,10 @@ function totalesInforme(d1,d2){
     gastoVar:round(sum(gVar,m=>m.monto),2), fijos:F.total, fiado:round(sum(vs,v=>fiadoDe(v)),2) };
   T.bruta=round(T.neta+T.desc,2);
   T.ub=round(T.neta-T.costo,2);
-  T.contrib=round(T.ub-T.gastoVar,2);
+  T.ingOtros=ms.filter(esOtroIngreso);
+  T.otros=round(sum(T.ingOtros,m=>m.monto),2);
+  T.ingTot=round(T.neta+T.otros,2);
+  T.contrib=round(T.ub+T.otros-T.gastoVar,2);
   T.un=round(T.contrib-T.fijos,2);
   T.ticket=T.fact? T.neta/T.fact : 0;
   const diasSet={}; vs.forEach(v=>{ diasSet[dISO(v.fecha)]=1; });
@@ -11602,10 +11626,10 @@ function datosInforme(d1,d2){
   K.margenBruto=T.neta? T.ub/T.neta : 0;
   K.costoPct=T.neta? T.costo/T.neta : 0;
   K.gastoPct=T.neta? (T.gastoVar+T.fijos)/T.neta : 0;
-  K.mc=T.neta? T.contrib/T.neta : 0;
+  K.mc=T.neta? (T.ub-T.gastoVar)/T.neta : 0;            // el punto de equilibrio se mide sobre las ventas
   K.pe=K.mc>0? T.fijos/K.mc : null;
   K.margenSeg= K.pe!=null && T.neta? (T.neta-K.pe)/T.neta : null;
-  K.margenNeto=T.neta? T.un/T.neta : 0;
+  K.margenNeto=T.ingTot? T.un/T.ingTot : 0;
   K.promDia=T.neta/nd;
   K.peDia=K.pe!=null? K.pe/nd : null;
   K.udsFact=T.fact? T.uds/T.fact : 0;
@@ -11721,7 +11745,8 @@ function htmlInforme(I){
   h+='<h2>1. Resumen ejecutivo</h2><div class="kps">'+
     kp('Ventas netas',money(T.neta),vari(T.neta,P.neta)+' vs. período anterior')+
     kp('Utilidad bruta',money(T.ub),num(K.margenBruto*100,1)+'% de margen · '+vari(T.ub,P.ub),neg(T.ub))+
-    kp('Utilidad neta',money(T.un),pctTxt(T.un,T.neta)+' de margen · '+vari(T.un,P.un),neg(T.un))+
+    kp('Utilidad neta',money(T.un),pctTxt(T.un,T.ingTot)+' de los ingresos · '+vari(T.un,P.un),neg(T.un))+
+    kp('Otros ingresos',money(T.otros),'total ingresos '+money(T.ingTot)+(T.otros? ' · '+vari(T.otros,P.otros) : ''))+
     kp('Facturas · ticket promedio',num(T.fact,0)+' · '+money(T.ticket),vari(T.ticket,P.ticket)+' en el ticket')+
     kp('Clientes identificados',num(I.cliK.n,0),I.cliK.nuevos+' nuevos · '+I.cliK.recurrentes+' recurrentes')+
     kp('Compras del período',money(I.compras.total),vari(I.compras.total,I.compras.anterior)+' vs. período anterior')+
@@ -11742,6 +11767,10 @@ function htmlInforme(I){
     tr(['<b>Ventas netas</b>','<b>'+money(T.neta)+'</b>','100%','<b>'+money(P.neta)+'</b>',vari(T.neta,P.neta)],'sec'),
     tr(['(−) Costo de la mercancía vendida',menos(T.costo),pctTxt(T.costo,T.neta),menos(P.costo),vari(T.costo,P.costo)]),
     tr(['<b>Utilidad bruta</b>','<b>'+money(T.ub)+'</b>',pctTxt(T.ub,T.neta),'<b>'+money(P.ub)+'</b>',vari(T.ub,P.ub)],'sec')];
+  { const oc={}; T.ingOtros.forEach(m=>{ const k=m.categoria||'otros'; oc[k]=(oc[k]||0)+(Number(m.monto)||0); });
+    Object.keys(oc).sort((a,b)=>oc[b]-oc[a]).forEach(k=>er.push(tr(['&nbsp;&nbsp;(+) Otro ingreso: '+esc(k),money(oc[k]),pctTxt(oc[k],T.neta),'',''])));
+    er.push(tr(['(+) Total otros ingresos',money(T.otros),pctTxt(T.otros,T.neta),money(P.otros),vari(T.otros,P.otros)]));
+    er.push(tr(['<b>Ingresos totales (ventas netas + otros ingresos)</b>','<b>'+money(T.ingTot)+'</b>','','<b>'+money(P.ingTot)+'</b>',vari(T.ingTot,P.ingTot)],'sec')); }
   I.gastosCat.forEach(g=>er.push(tr(['&nbsp;&nbsp;(−) Gasto: '+esc(g.n),menos(g.v),pctTxt(g.v,T.neta),'',''])));
   er.push(tr(['(−) Total gastos operativos',menos(T.gastoVar),pctTxt(T.gastoVar,T.neta),menos(P.gastoVar),vari(T.gastoVar,P.gastoVar)]));
   er.push(tr(['<b>Margen de contribución</b>','<b>'+money(T.contrib)+'</b>',pctTxt(T.contrib,T.neta),'<b>'+money(P.contrib)+'</b>',vari(T.contrib,P.contrib)],'sec'));
@@ -12042,7 +12071,7 @@ function analisisInforme(I){
   E.resumen='En el período del '+fdate(I.d1)+' al '+fdate(I.d2)+' se vendieron <b>'+money(T.neta)+'</b> en '+num(T.fact,0)+' facturas, con un ticket promedio de '+money(T.ticket)+
     '. '+(P.neta? 'Frente al período anterior las ventas '+varF(T.neta,P.neta)+'. ' : 'No hay ventas en el período anterior para comparar. ')+(I.hayCostos? 'Después de pagar la mercancía quedó una utilidad bruta de '+money(T.ub)+' ('+num(K.margenBruto*100,1)+'% de las ventas)' : 'No hay costos cargados para calcular la utilidad bruta')+
     (hayFijos? ' y, después de todos los gastos, una utilidad neta de <b>'+money(T.un)+'</b>.' : '. Como no hay gastos fijos configurados, la utilidad neta no incluye arriendo, nómina ni servicios fijos.');
-  E.er='El estado de resultados muestra a dónde se va cada peso vendido. De cada $100 vendidos, $'+num(K.costoPct*100,0)+' se usaron para pagar la mercancía, $'+num(K.gastoPct*100,0)+
+  E.er=(T.otros? 'Además de las ventas entraron <b>'+money(T.otros)+'</b> de otros ingresos, que suman a la utilidad. ' : '')+'El estado de resultados muestra a dónde se va cada peso vendido. De cada $100 vendidos, $'+num(K.costoPct*100,0)+' se usaron para pagar la mercancía, $'+num(K.gastoPct*100,0)+
     ' se fueron en gastos y quedaron <b>$'+num(K.margenNeto*100,0)+'</b> de utilidad. '+(K.pe!=null&&hayFijos? 'El punto de equilibrio (lo mínimo que hay que vender para no perder) fue de '+money(K.pe)+
     (T.neta>=K.pe? ', y se superó.' : ', y no se alcanzó: faltaron '+money(K.pe-T.neta)+'.') : '');
   { const ev=I.evolucion, mej=ev.length? ev.slice().sort((a,b)=>b.neta-a.neta)[0] : null, cat=I.porCat[0], vend=I.personal[0];
@@ -12084,8 +12113,9 @@ function resumenJefeTexto(I,A,para){
   x+='• Ventas netas: '+money(T.neta)+v(T.neta,P.neta)+'\n';
   x+='• Facturas: '+num(T.fact,0)+' · Ticket promedio: '+money(T.ticket)+'\n';
   if(I.hayCostos) x+='• Utilidad bruta: '+money(T.ub)+' (margen '+num(K.margenBruto*100,1)+'%)\n';
+  if(T.otros) x+='• Otros ingresos: '+money(T.otros)+' · Ingresos totales: '+money(T.ingTot)+'\n';
   x+='• Gastos: '+money(T.gastoVar+T.fijos)+'\n';
-  x+='• Utilidad neta: '+money(T.un)+' ('+num(K.margenNeto*100,1)+'% de las ventas)'+(T.fijos? '' : ' · sin gastos fijos configurados')+'\n';
+  x+='• Utilidad neta: '+money(T.un)+' ('+num(K.margenNeto*100,1)+'% de los ingresos)'+(T.fijos? '' : ' · sin gastos fijos configurados')+'\n';
   x+='• Caja disponible hoy: '+money(I.disponible)+' · Flujo del período: '+money(I.flujo.neto)+'\n';
   x+='• Por cobrar: '+money(I.cartera.cxc)+(I.cartera.vencCxc>0.5? ' (vencido '+money(I.cartera.vencCxc)+')' : '')+' · Por pagar: '+money(I.cartera.cxp)+'\n';
   x+='• Inventario: '+money(I.inv.valor)+(K.diasInv!=null? ' (alcanza para unos '+num(K.diasInv,0)+' días)' : '')+'\n';
