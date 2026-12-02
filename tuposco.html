@@ -72,6 +72,14 @@ input[type=checkbox]{width:auto}
 .nav a:hover{background:var(--sb-active);color:#fff}
 .nav a.on{background:var(--brand);color:#fff;font-weight:600}
 .nav a .ic{width:18px;text-align:center;font-size:15px}
+.ptira{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:10px;margin-bottom:14px}
+@media (max-width:560px){ .ptira{grid-template-columns:1fr 1fr;gap:8px} .ptira button{padding:8px 10px} .ptira .v{font-size:16px} }
+.ptira button{text-align:left;background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--c);border-radius:12px;padding:10px 12px;cursor:pointer;color:var(--ink);font:inherit}
+.ptira button:hover{background:var(--panel2)}
+.ptira button.on{outline:2px solid var(--c);outline-offset:-1px;background:var(--brand-soft)}
+.ptira .n{font-weight:700;font-size:12.5px;color:var(--c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ptira .v{font-size:18px;font-weight:800;margin:3px 0 1px;font-variant-numeric:tabular-nums}
+.ptira .d{font-size:11px;color:var(--muted);line-height:1.35}
 .nav a.sub{padding:6px 10px 6px 30px;font-size:12.6px;position:relative}
 .nav a.sub::before{content:'';position:absolute;left:18px;top:4px;bottom:50%;width:8px;border-left:1.5px solid currentColor;border-bottom:1.5px solid currentColor;opacity:.35;border-bottom-left-radius:4px}
 .nav a.sub .ic{font-size:13px}
@@ -6493,14 +6501,14 @@ function viewVentas(vw){
   topact('<button class="btn pri sm" id="nvv">➕ Nueva venta</button>');
   if($('#nvv')) $('#nvv').onclick=mVentaVentana;
   vw.innerHTML='<div id="vfil"></div><div id="vbody"></div>';
-  function datos(){
+  function datos(todosProy){
     let vs=S.ventas.filter(v=> dISO(v.fecha)>=f.desde && dISO(v.fecha)<=f.hasta);
     if(f.estado) vs=vs.filter(v=>v.estado===f.estado);
     if(f.medio) vs=vs.filter(v=> medioDe(v).indexOf(f.medio)>=0);
     if(f.q) vs=filtra(vs,f.q,[v=>v.no, v=>nameOf('clientes',v.clienteId), v=>nameOf('usuarios',v.usuarioId),
       v=>nameOf('mesas',v.mesaId), v=>medioDe(v), v=>String(v.total),
       v=>(v.items||[]).map(i=>i.nombre).join(' ')]);
-    { const pa=proyActual(); if(pa) vs=vs.map(v=>ventaDeProy(v,pa)).filter(Boolean); }
+    { const pa=proyActual(); if(pa && !todosProy) vs=vs.map(v=>ventaDeProy(v,pa)).filter(Boolean); }
     return vs.sort((a,b)=> b.fecha.localeCompare(a.fecha));
   }
   function exportar(){
@@ -6534,9 +6542,19 @@ function viewVentas(vw){
     const tot=sum(ok,v=>v.total), cst=sum(ok,v=>v.costo||0);
     const med={}; ok.forEach(v=>{ const f=fiadoDe(v); if(f) med.credito=(med.credito||0)+f;
       (v.pagos||[]).forEach(p=>med[p.medio]=(med[p.medio]||0)+p.monto); });
-    $('#vbody').innerHTML=
+    let tira='';
+    if(hayProyectos()){
+      const all=datos(true).filter(v=>v.estado!=='anulada'), T=round(sum(all,v=>v.total||0),2), vc=verCostos();
+      const filas=idsProyTira(true).map(id=>{ const l=all.map(v=>ventaDeProy(v,id)).filter(Boolean); if(id===PROY_SIN && !l.length) return null;
+        const vt=round(sum(l,v=>v.total||0),2), ut=round(sum(l,v=>(Number(v.total)||0)-(Number(v.costo)||0)),2), fi=round(sum(l,v=>fiadoDe(v)),2);
+        return {id:id, nombre:nombreProyecto(id), color:id===PROY_SIN?'#6b7280':colorProyecto(id), v:money(vt),
+          d:l.length+' factura(s) · '+pctDe(vt,T)+' de las ventas'+(vc&&vt? '<br>utilidad '+money(ut)+' ('+pctDe(ut,vt)+')' : '')+(fi>0.5? '<br><span style="color:var(--warn)">a crédito '+money(fi)+'</span>' : '')}; }).filter(Boolean);
+      tira='<div class="row" style="margin-bottom:6px"><b style="font-size:13px">📂 Ventas por proyecto</b><span class="tiny muted" style="margin-left:8px">'+fdate(f.desde)+' – '+fdate(f.hasta)+'</span><div class="spacer"></div><span class="tiny muted">Toca un proyecto para ver solo sus ventas</span></div>'+
+        tiraProyectos(filas,{v:money(T), d:all.length+' factura(s)'});
+    }
+    $('#vbody').innerHTML= tira+
       '<div class="kpis" style="margin-bottom:14px">'+
-        kpi('Ventas',money(tot),ok.length+' facturas','brand')+
+        kpi('Ventas',money(tot),ok.length+' facturas'+(proyActual()? ' · '+esc(nombreProyecto(proyActual())) : ''),'brand')+
         kpi('Efectivo',money(med.efectivo||0),'','')+
         kpi('Tarjeta y transferencia',money((med.tarjeta||0)+(med.transferencia||0)),'','')+
         kpi('Crédito',money(med.credito||0),'por cobrar',med.credito?'warn':'')+
@@ -6567,6 +6585,7 @@ function viewVentas(vw){
       ].filter(Boolean),vs,{empty: f.q? 'Nada coincide con «'+esc(f.q)+'»':'Sin ventas en el rango',icon:'📈'})+
       '</div></div>';
     $('#vcount').textContent = vs.length+' de '+S.ventas.length+' ventas';
+    bindTira($('#vbody'));
     $$('[data-t]',$('#view')).forEach(b=> b.onclick=()=>verTicket(byId('ventas',b.dataset.t)));
     $$('[data-a]',$('#view')).forEach(b=> b.onclick=()=>anularVenta(byId('ventas',b.dataset.a)));
     $$('[data-ev]',$('#view')).forEach(b=> b.onclick=()=>editarVenta(byId('ventas',b.dataset.ev)));
@@ -7055,6 +7074,19 @@ function mKardex(gid,rango){
       pinta();
     }});
 }
+
+/* ===== franja de proyectos: total general + una tarjeta por proyecto (tocar = filtrar) ===== */
+function tiraProyectos(filas,tot){
+  if(!hayProyectos()) return '';
+  const act=proyActual()||'';
+  const card=(id,nombre,color,v,d)=>'<button type="button" class="'+(act===id?'on':'')+'" data-tp="'+id+'" style="--c:'+color+'">'+
+    '<div class="n">'+esc(nombre)+'</div><div class="v">'+v+'</div><div class="d">'+(d||'')+'</div></button>';
+  return '<div class="ptira">'+card('','📂 Todos los proyectos','var(--brand)',tot.v,tot.d)+
+    filas.map(x=>card(x.id,x.nombre,x.color,x.v,x.d)).join('')+'</div>';
+}
+function bindTira(raiz){ $$('[data-tp]',raiz||document).forEach(b=>b.onclick=()=>{ const id=b.dataset.tp; ponerProyecto(proyActual()===id? '' : id); render(); }); }
+function idsProyTira(conSin){ return proyectosLista().map(p=>p.id).concat(conSin? [PROY_SIN] : []); }
+const pctDe=(a,b)=>b>0? num(a/b*100,0)+'%' : '0%';
 function viewInventario(vw){
   let tab='stock', q='';
   const mf={d1:dateAdd(todayISO(),-6), d2:todayISO(), q:'', tipo:'todo', prod:''};
@@ -7194,13 +7226,34 @@ function viewInventario(vw){
       '<div class="spacer"></div><b class="mono">'+money(round(sum(gs,g=>valorInv(g.id)),2))+'</b></div>'+
       '<div class="bd p0">'+tbl((_invCat==='all'? [cols[0],colCat].concat(cols.slice(1)) : cols).filter(Boolean), gs,
         {empty:q?'Nada coincide con «'+esc(q)+'»':'Sin productos',icon:'🥫'})+'</div></div>';
-    $('#ibody').innerHTML=
+    /* resumen por proyecto (de todo el inventario, sin importar el filtro) */
+    let tira='';
+    if(hayProyectos()){
+      const vc=verCostos(), activos=S.ingredientes.filter(g=>g.activo!==false);
+      const resum=l=>{ const conStock=l.filter(g=>(Number(g.stock)||0)>0);
+        const val=round(sum(l,g=>valorInv(g.id)),2), uds=round(sum(l,g=>Math.max(0,Number(g.stock)||0)),2);
+        const pv=round(sum(l,g=>{ const p=g.productoId? byId('productos',g.productoId) : null; return Math.max(0,Number(g.stock)||0)*((p&&Number(p.precio))||0); }),2);
+        const bj=l.filter(esBajo).length;
+        return {val,uds,pv,bj,n:l.length,cs:conStock.length}; };
+      const T=resum(activos);
+      const filas=idsProyTira(true).map(id=>{ const l=activos.filter(g=>igualProy(proyDeInv(g.id),id)); if(id===PROY_SIN && !l.length) return null;
+        const R=resum(l);
+        return {id:id, nombre:nombreProyecto(id), color:id===PROY_SIN?'#6b7280':colorProyecto(id),
+          v: vc? money(R.val) : num(R.uds,0)+' und',
+          d: num(R.uds,0)+' unidades · '+R.cs+' de '+R.n+' productos con existencia'+(vc? '<br>'+pctDe(R.val,T.val)+' del inventario'+(R.pv? ' · a precio de venta '+money(R.pv) : '') : '')+
+            (R.bj? '<br><span style="color:var(--bad)">'+R.bj+' bajo mínimo</span>' : '')}; }).filter(Boolean);
+      tira='<div class="row" style="margin-bottom:6px"><b style="font-size:13px">📂 Inventario por proyecto</b><div class="spacer"></div><span class="tiny muted">Toca un proyecto para ver solo sus productos</span></div>'+
+        tiraProyectos(filas,{v: vc? money(T.val) : num(T.uds,0)+' und', d: num(T.uds,0)+' unidades · '+T.cs+' de '+T.n+' productos con existencia'+(vc&&T.pv? '<br>a precio de venta '+money(T.pv) : '')});
+    }
+    $('#ibody').innerHTML= tira+
       '<div class="kpis" style="margin-bottom:14px">'+
         kpi(_invCat==='all'?'Productos':'En esta categoría',gs.length,'','')+
-        kpi('Valor del inventario',money(valor),'al costo promedio','brand')+
+        kpi('Valor del inventario',money(valor),proyActual()? 'de '+esc(nombreProyecto(proyActual())) : 'al costo','brand')+
+        kpi('Unidades',num(round(sum(enCat,g=>Math.max(0,Number(g.stock)||0)),2),0),'en existencia','')+
         kpi('Bajo mínimo',bajo.length,bajo.length?'requieren compra':'todo en orden',bajo.length?'bad':'ok')+
       '</div>'+
       chips+barraBusca('Buscar producto…',q)+cuerpo;
+    bindTira($('#ibody'));
     const el=$('#bq'); if(el){ $('#bqn').textContent=q? gs.length+' de '+todos.length : todos.length+' productos';
       el.oninput=debounce(()=>{ q=el.value; const pos=el.selectionStart; paint();
         const n2=$('#bq'); n2.focus(); n2.setSelectionRange(pos,pos); },160); }
@@ -8063,40 +8116,52 @@ function viewCompras(vw){
   let f={desde:todayISO().slice(0,8)+'01',hasta:todayISO(),q:'',estado:''};
   topact('<button class="btn pri sm" id="add">+ Nueva compra</button>');
   vw.innerHTML='<div id="cfil2"></div><div id="cbody2"></div>';
-  function datos(){
+  function datos(todosProy){
     let cs=S.compras.filter(c=> c.fecha>=f.desde && c.fecha<=f.hasta);
     if(f.estado==='pendiente') cs=cs.filter(c=>c.estado!=='anulada'&&saldoCompra(c)>0.5);
     else if(f.estado==='pagada') cs=cs.filter(c=>c.estado!=='anulada'&&saldoCompra(c)<=0.5);
     else if(f.estado==='anulada') cs=cs.filter(c=>c.estado==='anulada');
     if(f.q) cs=filtra(cs,f.q,[c=>c.no, c=>nameOf('proveedores',c.proveedorId), c=>c.factura||'',
       c=>String(c.total), c=>(c.items||[]).map(i=>nameOf('ingredientes',i.ingredienteId)).join(' ')]);
-    { const pa=proyActual(); if(pa) cs=cs.filter(c=>parteCompra(c,pa)>0); }
+    { const pa=proyActual(); if(pa && !todosProy) cs=cs.filter(c=>parteCompra(c,pa)>0); }
     return cs.sort((a,b)=>b.fecha.localeCompare(a.fecha));
   }
   function exportar(){
     const cs=datos();
     const filas=[[{v:'Compras '+f.desde+' a '+f.hasta,t:'titulo'}],[],
-      ['N°','Fecha','Proveedor','NIT','Factura','Ítems','Subtotal','Impuesto','Total','Abonado','Saldo','Condición','Vence','Estado'].map(x=>({v:x,b:1}))];
+      ['N°','Fecha','Proveedor','NIT','Proyecto','Factura','Ítems','Subtotal','Impuesto','Total','Abonado','Saldo','Condición','Vence','Estado'].map(x=>({v:x,b:1}))];
     cs.forEach(c=>{ const pv=byId('proveedores',c.proveedorId)||{};
-      filas.push([c.no,c.fecha,pv.nombre||'',pv.nit||'',c.factura||'',(c.items||[]).length,
+      filas.push([c.no,c.fecha,pv.nombre||'',pv.nit||'',proyectosDeCompra(c).map(nombreProyecto).join(' + '),c.factura||'',(c.items||[]).length,
         c.subtotal||0,c.impuesto||0,c.total||0,abonadoDe(c.id),saldoCompra(c),
         c.credito?'crédito':'contado',c.vence||'',c.estado]); });
     const ok=cs.filter(c=>c.estado!=='anulada');
-    filas.push([]); filas.push([{v:'TOTALES',b:1},'','','','','',{v:sum(ok,c=>c.subtotal||0)},
+    filas.push([]); filas.push([{v:'TOTALES',b:1},'','','','','','',{v:sum(ok,c=>c.subtotal||0)},
       {v:sum(ok,c=>c.impuesto||0)},{v:sum(ok,c=>c.total||0)},{v:sum(ok,c=>abonadoDe(c.id))},{v:sum(ok,saldoCompra)}]);
-    const det=[['N°','Fecha','Proveedor','Producto','Unidad','Cantidad','Costo unit.','Total'].map(x=>({v:x,b:1}))];
+    const det=[['N°','Fecha','Proveedor','Proyecto','Producto','Unidad','Cantidad','Costo unit.','Total'].map(x=>({v:x,b:1}))];
     cs.forEach(c=>(c.items||[]).forEach(i=>{ const g=byId('ingredientes',i.ingredienteId)||{};
-      det.push([c.no,c.fecha,nameOf('proveedores',c.proveedorId),g.nombre||'',g.unidad||'',
+      const fp=proyFijo(c);
+      det.push([c.no,c.fecha,nameOf('proveedores',c.proveedorId),nombreProyecto(fp!==null? fp : proyDeInv(i.ingredienteId)),g.nombre||'',g.unidad||'',
         i.cantidad,i.costoUnit,round(i.cantidad*i.costoUnit,2)]); }));
     exportarExcel('compras_'+f.desde+'_'+f.hasta,[
-      {nombre:'Compras',filas:filas,anchos:[12,11,24,13,13,8,12,11,13,12,12,11,11,10]},
+      {nombre:'Compras',filas:filas,anchos:[12,11,24,13,20,13,8,12,11,13,12,12,11,11,10]},
       {nombre:'Detalle',filas:det,anchos:[12,11,22,24,9,11,12,13]}]);
   }
   function paint(){
-    const cs=datos(), ok=cs.filter(c=>c.estado!=='anulada');
-    $('#cbody2').innerHTML=
+    const cs=datos(), ok=cs.filter(c=>c.estado!=='anulada'), pa=proyActual();
+    let tira='';
+    if(hayProyectos()){
+      const all=datos(true).filter(c=>c.estado!=='anulada'), tot=round(sum(all,c=>c.total||0),2);
+      const filas=idsProyTira(true).map(id=>{ const l=all.filter(c=>parteCompra(c,id)>0); if(id===PROY_SIN && !l.length) return null;
+        const v=round(sum(l,c=>(Number(c.total)||0)*parteCompra(c,id)),2), sal=round(sum(l,c=>saldoCompra(c)*parteCompra(c,id)),2);
+        return {id:id, nombre:nombreProyecto(id), color:id===PROY_SIN?'#6b7280':colorProyecto(id), v:money(v),
+          d:l.length+' factura(s) · '+pctDe(v,tot)+' de las compras'+(sal>0.5? '<br><span style="color:var(--bad)">por pagar '+money(sal)+'</span>' : '')}; }).filter(Boolean);
+      tira='<div class="row" style="margin-bottom:6px"><b style="font-size:13px">📂 Compras por proyecto</b><span class="tiny muted" style="margin-left:8px">'+fdate(f.desde)+' – '+fdate(f.hasta)+'</span><div class="spacer"></div><span class="tiny muted">Toca un proyecto para ver solo sus compras</span></div>'+
+        tiraProyectos(filas,{v:money(tot), d:all.length+' factura(s)'});
+    }
+    const parteC=c=> pa? parteCompra(c,pa) : 1;
+    $('#cbody2').innerHTML= tira+
       '<div class="kpis" style="margin-bottom:14px">'+
-        kpi('Compras del rango',money(sum(ok,c=>c.total)),ok.length+' facturas','brand')+
+        kpi('Compras del rango',money(round(sum(ok,c=>(Number(c.total)||0)*parteC(c)),2)),ok.length+' facturas'+(pa? ' · '+esc(nombreProyecto(pa)) : ''),'brand')+
         kpi('Pagado',money(sum(ok,c=>abonadoDe(c.id)||(saldoCompra(c)<=0.5?c.total:0))),'','')+
         kpi('Por pagar',money(sum(cxp(),saldoDoc)),cxp().length+' pendientes',cxp().length?'bad':'ok')+
         kpi('Proveedores',S.proveedores.filter(p=>p.activo).length,'','')+
@@ -8105,6 +8170,8 @@ function viewCompras(vw){
         {t:'N°',f:c=>'<b>'+esc(c.no)+'</b>'},
         {t:'Fecha',f:c=>fdate(c.fecha)},
         {t:'Proveedor',f:c=>esc(nameOf('proveedores',c.proveedorId))},
+        hayProyectos()? {t:'Proyecto',f:c=>proyectosDeCompra(c).map(x=>pillProyecto(x)).join(' ')+
+          (pa && parteCompra(c,pa)<0.99999? ' <span class="tiny muted" title="Parte de la factura que es de este proyecto">'+round(parteCompra(c,pa)*100,0)+'%</span>' : '')} : null,
         {t:'Factura',f:c=>esc(c.factura||'—')},
         {t:'Ítems',num:1,f:c=>(c.items||[]).length},
         {t:'Total',num:1,f:c=>'<b>'+money(c.total)+'</b>'},
@@ -8119,7 +8186,8 @@ function viewCompras(vw){
         (puedeBorrar()? '<button class="btn ghost sm" data-bc="'+c.id+'" title="'+
           (compraConsumida(c)?'Ya se vendió parte: solo se puede corregir':'Borrar la compra')+'">'+
           (compraConsumida(c)?'🔒':'🗑️')+'</button>':'')+'</div>'}
-      ],cs,{empty: f.q?'Nada coincide con «'+esc(f.q)+'»':'Sin compras en el rango',icon:'📦'})+'</div></div>';
+      ].filter(Boolean),cs,{empty: f.q?'Nada coincide con «'+esc(f.q)+'»':'Sin compras en el rango',icon:'📦'})+'</div></div>';
+    bindTira($('#cbody2'));
     $('#ccount').textContent=cs.length+' de '+S.compras.length+' compras';
     $$('[data-v]',$('#view')).forEach(b=>b.onclick=()=>verCompra(byId('compras',b.dataset.v)));
     $$('[data-ec2]',$('#view')).forEach(b=>b.onclick=()=>edCompra(byId('compras',b.dataset.ec2)));
