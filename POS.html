@@ -103,6 +103,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--carton); outline
 .busc-lista div.vacio { color: var(--tenue); cursor: default; }
 .busc-lista div.crear { color: var(--verde); font-weight: 600; border-top: 1px solid var(--linea); }
 .con-boton { display: flex; gap: 6px; align-items: center; }
+.contenedor-recibo { display: grid; justify-items: center; gap: 8px; }
+.vista-recibo { width: 340px; max-width: 100%; height: min(62vh, 640px); border: 0; border-radius: 4px; background: #fff;
+  box-shadow: 0 6px 22px rgba(0,0,0,.5); }
+#menu .marca .version { display: block; font: 500 11.5px var(--f-texto); color: var(--tenue); margin-top: 4px; }
 .cobertura { background: var(--panel); border: 1px dashed var(--linea); border-radius: 8px; padding: 8px 12px; align-items: center; }
 
 /* Tablas */
@@ -147,7 +151,7 @@ td.envolver { white-space: normal; min-width: 180px; }
 .modal footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--linea); flex-wrap: wrap; }
 
 /* Avisos */
-#avisos { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 2000; max-width: min(420px, 92vw); }
+#avisos { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 2000; max-width: min(420px, 92vw); pointer-events: none; }
 #avisos div { background: var(--panel2); border: 1px solid var(--linea); border-left: 4px solid var(--verde);
   padding: 10px 14px; border-radius: var(--radio); box-shadow: 0 6px 18px rgba(0,0,0,.4); }
 #avisos div.error { border-left-color: var(--rojo); }
@@ -237,6 +241,7 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "856820304623",
   appId: "1:856820304623:web:f981d8e6bf80b29119291a"
 };
+const VERSION = "9-dic-2026 · vista previa y copia de seguridad";
 const CLAVE_POR_DEFECTO = "JORGE123";
 const EMPRESAS_DEFECTO = ["ARMI", "COOMETAL"];
 
@@ -772,7 +777,7 @@ function pestanas(defs) {
 }
 
 /* Impresión: abre el diálogo de impresión del navegador (o "Guardar como PDF"). */
-function imprimir(cuerpoHtml, formato = "carta") {
+function documentoImpresion(cuerpoHtml, formato = "carta") {
   const css = formato === "tirilla"
     ? "@page{size:80mm auto;margin:3mm} body{width:74mm;font:12px/1.35 Arial,sans-serif}"
     : "@page{size:letter;margin:14mm} body{font:12.5px/1.45 Arial,sans-serif}";
@@ -782,6 +787,10 @@ function imprimir(cuerpoHtml, formato = "carta") {
     td.r,th.r{text-align:right} .linea{border-top:1px dashed #000;margin:6px 0} .caja{border:1px solid #000;padding:8px;margin:8px 0}
     .firmas{display:flex;justify-content:space-around;margin-top:70px} .firmas div{border-top:1px solid #000;width:30%;text-align:center;padding-top:4px}
     .salto{page-break-after:always} .grande{font-size:16px;font-weight:bold}</style></head><body>${cuerpoHtml}</body></html>`;
+  return html;
+}
+function imprimir(cuerpoHtml, formato = "carta") {
+  const html = documentoImpresion(cuerpoHtml, formato);
   const f = $("#impresion");
   f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { aviso("No se pudo imprimir: " + e.message, "error"); } };
   f.srcdoc = html;
@@ -1234,7 +1243,7 @@ const MENU = [
 ];
 function pintarMenu() {
   const m = $("#menu"); m.innerHTML = "";
-  m.append(el("div", { class: "marca", text: nomEmpresa() }));
+  m.append(el("div", { class: "marca" }, nomEmpresa(), el("small", { class: "version", text: "Versión " + VERSION })));
   for (const [grupo, items] of MENU) {
     m.append(el("div", { class: "grupo", text: grupo }));
     for (const [nombre, fn] of items) m.append(el("button", { type: "button", "data-v": nombre, onclick: () => ir(nombre, fn) }, nombre));
@@ -1279,7 +1288,7 @@ function verInicio() {
    FORMATOS DE IMPRESIÓN
    ===================================================================== */
 const encabezadoTirilla = () => `<div class="c"><b class="grande">${esc(nomEmpresa())}</b><br>${esc(cfg().nit || "")}<br>Tel: ${esc(cfg().telefono || "")}<br>${esc(cfg().ciudad || "")}</div><div class="linea"></div>`;
-function imprimirFactura(f, copias = 1) {
+function htmlFactura(f) {
   const rot = f.tipo === "VENTA" ? "CLIENTE" : "PROVEEDOR", t = tercero(f.tercero_id) || {};
   const imp = num(f.impuesto_total);
   const una = `${encabezadoTirilla()}
@@ -1290,17 +1299,63 @@ function imprimirFactura(f, copias = 1) {
     <p class="r">Subtotal: ${fmt(num(f.total) - imp)}<br>IVA: ${fmt(imp)}<br><b class="grande">TOTAL: ${fmt(f.total)}</b></p>
     Método: ${esc(f.metodo_pago)}${num(f.saldo) > 0 ? `<br><b>SALDO: ${fmt(f.saldo)}</b>` : ""}
     ${f.observaciones ? `<p>OBS: ${esc(f.observaciones)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma / recibido</div></div>`;
+  return una;
+}
+function imprimirFactura(f, copias = 1) {
+  const una = htmlFactura(f);
   imprimir(copias > 1
     ? Array.from({ length: copias }, (_, i) => `<div class="c"><b>${i === 0 ? "ORIGINAL" : "COPIA"}</b></div>` + una).join('<div class="salto"></div>')
     : una, "tirilla");
 }
-function imprimirPago(p) {
+function htmlPago(p) {
   const t = tercero(p.tercero_id) || {};
   const des = p.forma_pago === "MULTIPLE" ? [["Efectivo", p.valor_caja], ["Bancos", p.valor_bancos], ["Cruce", p.valor_cruce]].filter(x => num(x[1])).map(x => `- ${x[0]}: ${fmt(x[1])}`).join("<br>") : "";
-  imprimir(`${encabezadoTirilla()}<div class="c"><b>${p.tipo === "INGRESOS" ? "RECIBO DE INGRESO" : "COMPROBANTE DE EGRESO"}</b><br><b class="grande">N° ${p.consecutivo}</b></div>
+  return `${encabezadoTirilla()}<div class="c"><b>${p.tipo === "INGRESOS" ? "RECIBO DE INGRESO" : "COMPROBANTE DE EGRESO"}</b><br><b class="grande">N° ${p.consecutivo}</b></div>
     Fecha: ${esc(p.fecha)}<br><b>TERCERO:</b> ${esc(t.nombre || p.tercero_id)}<br>ID: ${esc(p.tercero_id)}<br>Empresa: ${esc(p.empresa)}<br>Grupo: ${esc(p.grupo_contable)}<br>Ref: ${esc(p.id_factura || "---")}
     <div class="linea"></div><b class="grande">VALOR: ${fmt(p.valor)}</b><br>Forma de pago: ${esc(p.forma_pago)}<br>${des}
-    ${p.observacion ? `<p>DETALLE: ${esc(p.observacion)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma responsable</div></div>`, "tirilla");
+    ${p.observacion ? `<p>DETALLE: ${esc(p.observacion)}</p>` : ""}<div class="firmas"><div style="width:80%">Firma responsable</div></div>`;
+}
+const imprimirPago = p => imprimir(htmlPago(p), "tirilla");
+
+/* ---------- Acciones sobre recibos (con clave y confirmación, como siempre) ---------- */
+async function editarFacturaUI(f) {
+  if (!await pedirClave()) return;
+  await prepararFactura(f); formFactura(f.tipo, f);
+}
+async function borrarFacturaUI(f, alTerminar) {
+  if (!await pedirClave()) return false;
+  const abonado = f.metodo_pago === "CREDITO" ? num(f.total) - num(f.saldo) : 0;
+  if (!await confirmar(`¿Borrar la ${f.tipo.toLowerCase()} #${f.consecutivo}?\nSe devuelve el inventario.` +
+    (abonado > 0 ? `\n\nTiene abonos por ${fmt(abonado)}. Esos recibos no se borran; revíselos en Ingresos/Pagos.` : ""))) return false;
+  await prepararFactura(f); borrarFactura(f); aviso("Factura borrada.");
+  alTerminar && alTerminar(); return true;
+}
+async function editarPagoUI(p) {
+  if (!await pedirClave()) return;
+  await prepararPago(p); formPago(p.tipo, p);
+}
+async function borrarPagoUI(p, alTerminar) {
+  if (!await pedirClave()) return false;
+  if (!await confirmar(`¿Borrar el ${refPago(p.tipo, p.consecutivo)}?\nSe devuelven los saldos de los documentos que abonó.`)) return false;
+  await prepararPago(p); const tx = new Tx(); revertirPago(tx, p); tx.commit(); aviso("Registro borrado.");
+  alTerminar && alTerminar(); return true;
+}
+
+/* ---------- Ventana de vista previa (doble clic en un recibo) ---------- */
+function verRecibo(clase, doc_, alTerminar) {
+  const esFac = clase === "factura";
+  const titulo = esFac ? `${doc_.tipo === "VENTA" ? "Venta" : "Compra"} #${doc_.consecutivo}` : refPago(doc_.tipo, doc_.consecutivo);
+  const marco = el("iframe", { class: "vista-recibo", title: "Vista previa de " + titulo });
+  marco.srcdoc = documentoImpresion(esFac ? htmlFactura(doc_) : htmlPago(doc_), "tirilla");
+  const info = esFac
+    ? `${nomTercero(doc_.tercero_id)} · ${fmt(doc_.total)}${num(doc_.saldo) > 0 ? " · saldo " + fmt(doc_.saldo) : ""}`
+    : `${nomTercero(doc_.tercero_id)} · ${fmt(doc_.valor)} · ${doc_.forma_pago || ""}`;
+  modal(titulo, el("div", { class: "contenedor-recibo" }, el("p", { class: "nota", text: info }), marco), [
+    { t: "Cerrar", on: c => c() },
+    { t: "Borrar", tipo: "peligro", on: async c => { c(); if (!await (esFac ? borrarFacturaUI(doc_, alTerminar) : borrarPagoUI(doc_, alTerminar))) verRecibo(clase, doc_, alTerminar); } },
+    { t: "Editar", on: async c => { c(); await (esFac ? editarFacturaUI(doc_) : editarPagoUI(doc_)); } },
+    { t: "Reimprimir", tipo: "pri", on: () => esFac ? imprimirFactura(doc_) : imprimirPago(doc_) },
+  ]);
 }
 function imprimirTiquete(b) {
   imprimir(`<div class="c"><b class="grande">TIQUETE DE BÁSCULA</b><br>${esc(nomEmpresa())}<br><b class="grande">N° ${b.consecutivo}</b></div>
@@ -1570,21 +1625,15 @@ function verFacturas(modo, soloCredito = false) {
   const v = vista(modo === "VENTA" ? "Ventas" : "Compras", [
     { t: modo === "VENTA" ? "Nueva venta" : "Nueva compra", tipo: "pri", on: () => formFactura(modo) },
     { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirFactura(s); } },
-    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) { await prepararFactura(s); formFactura(modo, s); } } },
-    { t: "Borrar", tipo: "peligro", on: async () => {
-      const s = pedirSel(t); if (!s || !await pedirClave()) return;
-      const abonado = s.metodo_pago === "CREDITO" ? num(s.total) - num(s.saldo) : 0;
-      if (await confirmar(`¿Borrar la ${modo.toLowerCase()} #${s.consecutivo}?\nSe devuelve el inventario.` +
-        (abonado > 0 ? `\n\nTiene abonos por ${fmt(abonado)}. Esos recibos no se borran; revíselos en Ingresos/Pagos.` : ""))) {
-        await prepararFactura(s); borrarFactura(s); aviso("Factura borrada."); verFacturas(modo, soloCredito);
-      } } },
+    { t: "Editar", on: () => { const s = pedirSel(t); s && editarFacturaUI(s); } },
+    { t: "Borrar", tipo: "peligro", on: () => { const s = pedirSel(t); s && borrarFacturaUI(s, () => verFacturas(modo, soloCredito)); } },
     { t: soloCredito ? "Ver todas" : "Solo créditos pendientes", on: () => verFacturas(modo, !soloCredito) },
     { t: "Exportar a Excel", on: () => exportarFacturas(modo) },
   ]);
   v.append(barraCobertura(["facturas"], () => verFacturas(modo, soloCredito)) || "");
   const filas = lista("facturas").filter(f => f.tipo === modo && (!soloCredito || num(f.saldo) > 0))
     .sort((a, b) => num(b.consecutivo) - num(a.consecutivo));
-  const t = tabla({ filas, onDbl: imprimirFactura, ph: "N° factura, tercero, ID, observación…", extra: f => (f.items || []).map(i => i.nom).join(" "), cols: [
+  const t = tabla({ filas, onDbl: f => verRecibo("factura", f, () => verFacturas(modo, soloCredito)), ph: "N° factura, tercero, ID, observación…", extra: f => (f.items || []).map(i => i.nom).join(" "), cols: [
     { t: "N° int", f: r => "#" + r.consecutivo, a: "c" }, { t: "N° factura", k: "numero_interno" }, { t: "Fecha", k: "fecha" },
     { t: "Empresa", k: "empresa" }, { t: "ID", k: "tercero_id" }, { t: "Tercero", f: r => nomTercero(r.tercero_id) },
     { t: "Total", a: "r", f: r => fmt(r.total) }, { t: "Saldo", a: "r", f: r => fmt(r.saldo), cls: r => num(r.saldo) > 0 ? "alerta" : "" },
@@ -1849,9 +1898,9 @@ function verPerfil(id) {
       el("div", { class: "total-grande num " + (saldo >= 0 ? "pos" : "neg"), text: fmt(saldo) }))));
   const sid = String(id);
   v.append(pestanas([
-    ["Facturas", () => tabla({ filas: lista("facturas").filter(f => String(f.tercero_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: imprimirFactura,
+    ["Facturas", () => tabla({ filas: lista("facturas").filter(f => String(f.tercero_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: f => verRecibo("factura", f, () => verPerfil(id)),
       cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Tipo", k: "tipo" }, { t: "Total", a: "r", f: r => fmt(r.total) }, { t: "Saldo", a: "r", f: r => fmt(r.saldo) }, { t: "Método", k: "metodo_pago" }] }).el],
-    ["Pagos e ingresos", () => tabla({ filas: lista("pagos").filter(p => String(p.tercero_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: imprimirPago,
+    ["Pagos e ingresos", () => tabla({ filas: lista("pagos").filter(p => String(p.tercero_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)), onDbl: p => verRecibo("pago", p, () => verPerfil(id)),
       cols: [{ t: "Recibo", f: r => refPago(r.tipo, r.consecutivo) }, { t: "Fecha", k: "fecha" }, { t: "Tipo", k: "tipo" }, { t: "Valor", a: "r", f: r => fmt(r.valor) }, { t: "Detalle", k: "observacion" }] }).el],
     ["Báscula", () => tabla({ filas: lista("bascula").filter(b => String(b.tercero_id) === sid || String(b.proveedor_id) === sid).sort((a, b) => String(b.fecha).localeCompare(a.fecha)),
       cols: [{ t: "N°", f: r => "#" + r.consecutivo }, { t: "Fecha", k: "fecha" }, { t: "Rol", f: r => String(r.tercero_id) === sid ? "Conductor" : "Proveedor" },
@@ -1973,12 +2022,8 @@ function verPagos(mod) {
     { t: mod === "INGRESOS" ? "Nuevo ingreso" : "Nuevo pago", tipo: "pri", on: () => formPago(mod) },
     { t: mod === "INGRESOS" ? "Cuentas por cobrar" : "Cuentas por pagar", on: () => verPendientes(mod) },
     { t: "Imprimir", on: () => { const s = pedirSel(t); s && imprimirPago(s); } },
-    { t: "Editar", on: async () => { const s = pedirSel(t); if (s && await pedirClave()) { await prepararPago(s); formPago(mod, s); } } },
-    { t: "Borrar", tipo: "peligro", on: async () => {
-      const s = pedirSel(t); if (!s || !await pedirClave()) return;
-      if (await confirmar(`¿Borrar el ${refPago(mod, s.consecutivo)}?\nSe devuelven los saldos de los documentos que abonó.`)) {
-        await prepararPago(s); const tx = new Tx(); revertirPago(tx, s); tx.commit(); aviso("Registro borrado."); verPagos(mod);
-      } } },
+    { t: "Editar", on: () => { const s = pedirSel(t); s && editarPagoUI(s); } },
+    { t: "Borrar", tipo: "peligro", on: () => { const s = pedirSel(t); s && borrarPagoUI(s, () => verPagos(mod)); } },
     { t: "Exportar a Excel", on: () => ventanaExportar(`Exportar ${mod === "INGRESOS" ? "ingresos" : "pagos y gastos"}`,
       [["G", "Lista de registros"], ["R", "Resumen por grupo contable"]], (d, h, tipo) => {
       const ps = lista("pagos").filter(p => p.tipo === mod && enRango(p.fecha, d, h)).sort((a, b) => num(a.consecutivo) - num(b.consecutivo));
@@ -1994,7 +2039,7 @@ function verPagos(mod) {
     }) },
   ]);
   v.append(barraCobertura(["pagos"], () => verPagos(mod)) || "");
-  const t = tabla({ filas: lista("pagos").filter(p => p.tipo === mod).sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: imprimirPago,
+  const t = tabla({ filas: lista("pagos").filter(p => p.tipo === mod).sort((a, b) => num(b.consecutivo) - num(a.consecutivo)), onDbl: p => verRecibo("pago", p, () => verPagos(mod)),
     ph: "Tercero, empresa, grupo, documento…", extra: p => p.tercero_id, cols: [
       { t: "N°", f: p => refPago(p.tipo, p.consecutivo) }, { t: "Fecha", k: "fecha" }, { t: "Tercero", f: p => nomTercero(p.tercero_id) },
       { t: "Empresa", k: "empresa" }, { t: "Grupo", k: "grupo_contable" }, { t: "Valor", a: "r", f: p => fmt(p.valor) },
@@ -2170,6 +2215,7 @@ function formArqueo() {
           diferencia: contado - sistema, detalles: ins.filter(([, i]) => num(i.value) > 0).map(([d, i]) => `${num(i.value)}x${d}`).join(", "),
           usuario: auth?.currentUser?.email || "ADMIN" });
         tx.commit(); aviso("Cierre guardado."); verArqueos(); imprimirArqueo(obt("arqueos", id));
+        setTimeout(descargarRespaldo, 1500);   // copia de seguridad al PC después de cada cierre
       } })))));
 }
 function imprimirArqueo(a) {
@@ -2391,7 +2437,7 @@ async function verConfig(sinClave = false) {
     el("p", { class: "nota", text: "Sin internet, los cambios se guardan en este equipo y se suben solos al volver la conexión. No borre los datos del navegador mientras haya cambios pendientes." }),
     el("div", { class: "fila" },
       boton({ t: "Importar base de datos del programa de escritorio (.db)", tipo: "pri", on: importarSQLite }),
-      boton({ t: "Descargar respaldo de lo cargado en este equipo (.json)", on: respaldo }))));
+      boton({ t: "Descargar copia de seguridad ahora (.db)", on: descargarRespaldo }))));
 }
 const verConfigSinClave = () => verConfig(true);
 async function cambiarClave() {
@@ -2403,6 +2449,119 @@ async function cambiarClave() {
 function respaldo() {
   const datos = Object.fromEntries(COLS.map(c => [c, lista(c).map(({ _u, ...r }) => r)]));
   descargar(`respaldo_pos_${hoy()}.json`, JSON.stringify(datos), "application/json");
+}
+
+/* =====================================================================
+   COPIA DE SEGURIDAD (.db) — mismo formato del programa de escritorio.
+   Se puede abrir con el programa de escritorio o volver a subir con "Importar".
+   ===================================================================== */
+async function generarRespaldoDB() {
+  const SQL = await cargarSqlJs();
+  const db = new SQL.Database();
+  db.run(`
+    CREATE TABLE productos (codigo TEXT PRIMARY KEY, nombre TEXT, precio_venta REAL, impuesto_p REAL DEFAULT 0, precio_minorista REAL DEFAULT 0,
+      porcentaje REAL DEFAULT 0, producto_final TEXT, proceso_realizado TEXT, factor_conversion REAL DEFAULT 0, clasificacion TEXT, estado_residuo TEXT,
+      emp_transformadora TEXT, nit_transformador TEXT, ubi_transformador TEXT, tipo_aprovechamiento TEXT);
+    CREATE TABLE terceros (id TEXT PRIMARY KEY, nombre TEXT, telefono TEXT, direccion TEXT, saldo_prestamo REAL DEFAULT 0, es_mayorista INTEGER DEFAULT 0);
+    CREATE TABLE empresas (nombre TEXT PRIMARY KEY);
+    CREATE TABLE grupos_contables (nombre TEXT PRIMARY KEY, codigo TEXT);
+    CREATE TABLE vehiculos (placa TEXT PRIMARY KEY, tercero_id TEXT, marca TEXT);
+    CREATE TABLE config_empresa (id INTEGER PRIMARY KEY, nombre TEXT, nit TEXT, telefono TEXT, ciudad TEXT, logo_path TEXT, clave_admin TEXT,
+      representante TEXT, cargo_representante TEXT);
+    CREATE TABLE lotes_peps (id INTEGER PRIMARY KEY AUTOINCREMENT, codigo_prod TEXT, cantidad_inicial INTEGER, cantidad_actual INTEGER, costo_compra REAL, fecha_ingreso TEXT);
+    CREATE TABLE facturas (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, fecha TEXT, tercero_id TEXT, total REAL, metodo_pago TEXT, saldo REAL,
+      consecutivo INTEGER, observaciones TEXT, impuesto_total REAL DEFAULT 0, empresa TEXT DEFAULT 'ARMI', numero_interno TEXT DEFAULT '', id_remision INTEGER);
+    CREATE TABLE detalle_factura (id_factura INTEGER, producto_nom TEXT, cantidad INTEGER, precio_unitario REAL, subtotal REAL, impuesto_valor REAL DEFAULT 0,
+      de_remision INTEGER DEFAULT 0);
+    CREATE TABLE pagos (id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT, id_factura TEXT, fecha TEXT, tercero_id TEXT, valor REAL, empresa TEXT,
+      observacion TEXT, grupo_contable TEXT, consecutivo INTEGER, forma_pago TEXT, valor_caja REAL, valor_bancos REAL, valor_cruce REAL);
+    CREATE TABLE bascula (id INTEGER PRIMARY KEY AUTOINCREMENT, consecutivo INTEGER, fecha TEXT, placa TEXT, tercero_id TEXT, proveedor_id TEXT,
+      producto_cod TEXT, peso_lleno REAL, peso_vacio REAL, peso_neto REAL, observaciones TEXT, estado TEXT);
+    CREATE TABLE remisiones (id INTEGER PRIMARY KEY AUTOINCREMENT, consecutivo INTEGER, fecha TEXT, id_bascula INTEGER, cliente_id TEXT, conductor_id TEXT,
+      producto_nom TEXT, cantidad REAL, total_estimado REAL, observaciones TEXT, estado TEXT, placa TEXT, anticipo REAL DEFAULT 0, empresa TEXT);
+    CREATE TABLE detalle_remision (id_remision INTEGER, producto_nom TEXT, cantidad REAL);
+    CREATE TABLE documentos_por_pagar (id INTEGER PRIMARY KEY AUTOINCREMENT, consecutivo INTEGER, fecha TEXT, tercero_id TEXT, concepto TEXT,
+      monto_total REAL, saldo REAL, estado TEXT, empresa TEXT DEFAULT 'ARMI');
+    CREATE TABLE cuentas_por_cobrar (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha DATE, cliente TEXT, concepto TEXT, empresa TEXT, valor_total REAL,
+      saldo_pendiente REAL, estado TEXT);
+    CREATE TABLE abonos_cxc (id INTEGER PRIMARY KEY AUTOINCREMENT, id_cuenta INTEGER, fecha TIMESTAMP, monto REAL, usuario TEXT);
+    CREATE TABLE arqueos_caja (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TIMESTAMP, saldo_sistema REAL, saldo_fisico REAL, diferencia REAL, detalles TEXT, usuario TEXT);
+    CREATE TABLE asientos_contables (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT, cuenta_codigo TEXT, cuenta_nombre TEXT, debito REAL DEFAULT 0,
+      credito REAL DEFAULT 0, documento_ref TEXT, detalle TEXT, empresa TEXT DEFAULT 'ARMI');
+    CREATE INDEX idx_detalle_rem_id ON detalle_remision (id_remision);`);
+  const ins = (tabla, fila) => {
+    const k = Object.keys(fila);
+    db.run(`INSERT OR REPLACE INTO ${tabla} (${k.join(",")}) VALUES (${k.map(() => "?").join(",")})`,
+      k.map(x => fila[x] === undefined ? null : (typeof fila[x] === "boolean" ? (fila[x] ? 1 : 0) : fila[x])));
+  };
+  const porFecha = (c, campo = "fecha") => lista(c).sort((a, b) => String(a[campo] || "").localeCompare(String(b[campo] || "")) || String(a._id).localeCompare(String(b._id)));
+  /* Los documentos de la web tienen identificadores de texto; en la copia se numeran 1, 2, 3… en orden de fecha. */
+  const ids = {};
+  const numerar = (c, campo) => { ids[c] = new Map(porFecha(c, campo).map((r, i) => [r._id, i + 1])); };
+  ["facturas", "pagos", "bascula", "remisiones", "docs_pp", "cxc", "arqueos"].forEach(c => numerar(c));
+  numerar("lotes", "fecha_ingreso");
+  db.run("BEGIN");
+  const c = cfg();
+  ins("config_empresa", { id: 1, nombre: c.nombre || "", nit: c.nit || "", telefono: c.telefono || "", ciudad: c.ciudad || "", logo_path: null,
+    clave_admin: c.clave_admin || await sha256(CLAVE_POR_DEFECTO), representante: c.representante || "Carlos Sayago", cargo_representante: c.cargo_representante || "Representante legal" });
+  empresas().forEach(n => ins("empresas", { nombre: n }));
+  lista("grupos").forEach(g => ins("grupos_contables", { nombre: g.nombre, codigo: g.codigo }));
+  lista("productos").forEach(p => ins("productos", { codigo: p.codigo, nombre: p.nombre, precio_venta: num(p.precio_venta), impuesto_p: num(p.impuesto_p),
+    precio_minorista: num(p.precio_minorista), porcentaje: num(p.porcentaje), producto_final: p.producto_final || "", proceso_realizado: p.proceso_realizado || "",
+    factor_conversion: num(p.factor_conversion), clasificacion: p.clasificacion || "", estado_residuo: p.estado_residuo || "", emp_transformadora: p.emp_transformadora || "",
+    nit_transformador: p.nit_transformador || "", ubi_transformador: p.ubi_transformador || "", tipo_aprovechamiento: p.tipo_aprovechamiento || "Reciclaje" }));
+  lista("terceros").forEach(t => ins("terceros", { id: t.id, nombre: t.nombre, telefono: t.telefono || "", direccion: t.direccion || "",
+    saldo_prestamo: num(t.saldo_prestamo), es_mayorista: num(t.es_mayorista) }));
+  lista("vehiculos").forEach(v => ins("vehiculos", { placa: v.placa, tercero_id: v.tercero_id, marca: v.marca || "" }));
+  porFecha("lotes", "fecha_ingreso").forEach(l => { if (l.codigo_prod) ins("lotes_peps", { id: ids.lotes.get(l._id), codigo_prod: l.codigo_prod,
+    cantidad_inicial: num(l.cantidad_inicial), cantidad_actual: num(l.cantidad_actual), costo_compra: num(l.costo_compra), fecha_ingreso: l.fecha_ingreso }); });
+  porFecha("bascula").forEach(b => ins("bascula", { id: ids.bascula.get(b._id), consecutivo: num(b.consecutivo), fecha: b.fecha, placa: b.placa,
+    tercero_id: b.tercero_id || "", proveedor_id: b.proveedor_id || "", producto_cod: b.producto_cod, peso_lleno: num(b.peso_lleno),
+    peso_vacio: num(b.peso_vacio), peso_neto: num(b.peso_neto), observaciones: b.observaciones || "", estado: b.estado }));
+  porFecha("remisiones").forEach(r => {
+    const id = ids.remisiones.get(r._id);
+    ins("remisiones", { id, consecutivo: num(r.consecutivo), fecha: r.fecha, id_bascula: ids.bascula.get(r.id_bascula) || null, cliente_id: r.cliente_id,
+      conductor_id: r.conductor_id || "", producto_nom: r.producto_nom || "", cantidad: num(r.cantidad), total_estimado: 0, observaciones: r.observaciones || "",
+      estado: r.estado, placa: r.placa || "", anticipo: num(r.anticipo), empresa: r.empresa || "" });
+    (r.items || []).forEach(i => ins("detalle_remision", { id_remision: id, producto_nom: i.nom, cantidad: num(i.cant) }));
+  });
+  porFecha("facturas").forEach(f => {
+    const id = ids.facturas.get(f._id);
+    ins("facturas", { id, tipo: f.tipo, fecha: f.fecha, tercero_id: f.tercero_id, total: num(f.total), metodo_pago: f.metodo_pago, saldo: num(f.saldo),
+      consecutivo: num(f.consecutivo), observaciones: f.observaciones || "", impuesto_total: num(f.impuesto_total), empresa: f.empresa || "ARMI",
+      numero_interno: f.numero_interno || "", id_remision: ids.remisiones.get(f.id_remision) || null });
+    (f.items || []).forEach(i => ins("detalle_factura", { id_factura: id, producto_nom: i.nom, cantidad: num(i.cant), precio_unitario: num(i.pre),
+      subtotal: num(i.sub), impuesto_valor: num(i.imp), de_remision: i.rem ? 1 : 0 }));
+  });
+  porFecha("pagos").forEach(p => ins("pagos", { id: ids.pagos.get(p._id), tipo: p.tipo, id_factura: p.id_factura || "", fecha: p.fecha,
+    tercero_id: p.tercero_id, valor: num(p.valor), empresa: p.empresa || "", observacion: p.observacion || "", grupo_contable: p.grupo_contable || "",
+    consecutivo: num(p.consecutivo), forma_pago: p.forma_pago || "CAJA", valor_caja: num(p.valor_caja), valor_bancos: num(p.valor_bancos), valor_cruce: num(p.valor_cruce) }));
+  porFecha("docs_pp").forEach(d => ins("documentos_por_pagar", { id: ids.docs_pp.get(d._id), consecutivo: num(d.consecutivo), fecha: d.fecha,
+    tercero_id: d.tercero_id, concepto: d.concepto || "", monto_total: num(d.monto_total), saldo: num(d.saldo), estado: num(d.saldo) > 0.5 ? "PENDIENTE" : "PAGADO", empresa: d.empresa || "ARMI" }));
+  /* La cartera manual conserva su número (MANUAL-n) para que los pagos sigan apuntando a ella. */
+  porFecha("cxc").forEach(x => ins("cuentas_por_cobrar", { id: num(x.num) || ids.cxc.get(x._id), fecha: x.fecha, cliente: x.cliente, concepto: x.concepto || "",
+    empresa: x.empresa || "", valor_total: num(x.valor_total), saldo_pendiente: num(x.saldo_pendiente), estado: num(x.saldo_pendiente) > 0.5 ? "PENDIENTE" : "PAGADO" }));
+  porFecha("arqueos").forEach(a => ins("arqueos_caja", { id: num(a.num) || ids.arqueos.get(a._id), fecha: a.fecha, saldo_sistema: num(a.saldo_sistema),
+    saldo_fisico: num(a.saldo_fisico), diferencia: num(a.diferencia), detalles: a.detalles || "", usuario: a.usuario || "" }));
+  asientos().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha))).forEach(a => ins("asientos_contables", { fecha: a.fecha, cuenta_codigo: a.cta,
+    cuenta_nombre: a.nom, debito: a.deb, credito: a.cre, documento_ref: a.ref, detalle: a.det, empresa: a.emp }));
+  db.run("COMMIT");
+  const bytes = db.export();
+  db.close();
+  return bytes;
+}
+async function descargarRespaldo() {
+  const completoTodo = HIST.every(completo);
+  const nombre = `Respaldo_POS_${ahora().replace(/[: ]/g, "-")}${completoTodo ? "" : "_PARCIAL"}`;
+  try {
+    const bytes = await generarRespaldoDB();
+    descargar(nombre + ".db", bytes, "application/octet-stream");
+    aviso(`Copia de seguridad descargada: ${nombre}.db (carpeta Descargas).`);
+  } catch (e) {
+    respaldo();   // Sin conexión para el generador: copia en formato JSON
+    aviso("No se pudo crear la copia .db (" + e.message + "). Se descargó una copia en formato JSON.", "alerta");
+  }
+  if (!completoTodo) aviso("Este equipo solo tiene lo reciente: la copia es PARCIAL. Para una copia completa, haga el cierre en el equipo principal.", "alerta");
 }
 
 async function cargarSqlJs() {
