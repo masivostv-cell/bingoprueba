@@ -8,7 +8,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Sistema de Manifiestos v22</title>
+<title>Sistema de Manifiestos v23</title>
 
 <!-- << v7 >> Para que al agregarla a la pantalla de inicio se comporte como
      una aplicación y no como una página dentro del navegador. -->
@@ -1654,7 +1654,7 @@ body.perfil-conductor [data-solo-admin]{display:none!important;}
 "use strict";
 
 // << v18 >> Versión de la app (se ve en el menú) y la mínima del Apps Script
-const VERSION_APP = "v22";
+const VERSION_APP = "v23";
 const VERSION_SERVIDOR_MINIMA = 19;
 let versionServidor = 0;          // la que responde el Apps Script (0 = no se sabe)
 
@@ -6118,6 +6118,20 @@ function filasDestino(manifiestos){
 
         primera = false;
       });
+
+      // << v23 >> Manifiesto en cero (visita sin residuos): sale igual, con
+      // su fecha, su número y 0,00 kg.
+      if(primera){
+        filas.push({
+          fecha: fechaCortaDest(m.fecha),
+          manifiesto: String(m.manifiesto || ""),
+          tratamiento: "SIN RECOLECCIÓN",
+          tipo: "SIN RESIDUOS",
+          corriente: "—",
+          cantidad: 0,
+          observaciones: String(m.observaciones || "")
+        });
+      }
     });
 
   // La primera fila de cada manifiesto sabe cuántas filas ocupa: así la
