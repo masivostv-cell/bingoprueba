@@ -8,7 +8,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Sistema de Manifiestos v23</title>
+<title>Sistema de Manifiestos v24</title>
 
 <!-- << v7 >> Para que al agregarla a la pantalla de inicio se comporte como
      una aplicación y no como una página dentro del navegador. -->
@@ -1654,8 +1654,8 @@ body.perfil-conductor [data-solo-admin]{display:none!important;}
 "use strict";
 
 // << v18 >> Versión de la app (se ve en el menú) y la mínima del Apps Script
-const VERSION_APP = "v23";
-const VERSION_SERVIDOR_MINIMA = 19;
+const VERSION_APP = "v24";
+const VERSION_SERVIDOR_MINIMA = 20;
 let versionServidor = 0;          // la que responde el Apps Script (0 = no se sabe)
 
 // << v21 >> Una descarga parcial con un Apps Script anterior a v18 descargaría
@@ -1670,7 +1670,7 @@ function servidorPermiteParcial(){
   return false;
 }
 
-const API = "https://script.google.com/macros/s/AKfycbzp84utytFh-sIE5tF0ERVgOmAtUK7NrHQ1EUrwg63RMcGiHCEFOnYbzCX82mJzp5Ni/exec";
+const API = "https://script.google.com/macros/s/AKfycbxMp0pWMH-_1k2NZJBNnc_GqLKCBqP-ezPvpKOYKNW-5yqwB2Z8_i7t9kRSMSz4_hQa/exec";
 
 const CAMPOS_CANTIDAD = [
   "biosanitarios","cortopunzantes","anatomopatologicos",
@@ -3907,7 +3907,27 @@ function marcarFalta(id, falta){
  * pantalla queda libre de inmediato para el siguiente. El envío ocurre en
  * segundo plano; si no hay internet, espera ahí hasta que vuelva.
  */
-function guardar(){
+/* << v24 >> Manifiesto repetido: se revisa ANTES de guardar.
+   Con señal se pregunta al servidor; sin señal se mira el historial guardado
+   en el equipo y la cola de envío. */
+function claveManifiestoLocal(v){
+  let t = String(v === null || v === undefined ? "" : v).trim().toLowerCase();
+  if(/^\d+(\.0+)?$/.test(t)) t = t.replace(/\.0+$/, "");
+  t = t.replace(/[\s.,\-]/g, "");
+  if(/^\d+$/.test(t)) t = t.replace(/^0+(?=\d)/, "");
+  return t;
+}
+
+function repetidoEnEquipo(numero){
+  const k = claveManifiestoLocal(numero);
+  const lista = (historialDatos && historialDatos.length) ? historialDatos
+              : (historialCache && Array.isArray(historialCache.filas) ? historialCache.filas : []);
+  return lista.find(x => claveManifiestoLocal(x.manifiesto) === k) || null;
+}
+
+let verificandoNumero = false;
+
+function guardar(yaVerificado){
 
   const movil = $("movil").value;
   const fecha = $("manFecha").value;
@@ -3940,7 +3960,8 @@ function guardar(){
   // << v14 >> Visita sin residuos: se guarda el manifiesto en cero, con
   // constancia en las observaciones.
   if(carritoListo.enCero){
-    if(!confirm("No agregó residuos.\n\n¿Guardar este manifiesto EN CERO (visita sin recolección)?")) return;
+    if(yaVerificado !== true &&
+       !confirm("No agregó residuos.\n\n¿Guardar este manifiesto EN CERO (visita sin recolección)?")) return;
     const obs = $("observacionesManifiesto");
     if(!/sin residuos|en cero/i.test(obs.value)){
       obs.value = ("VISITA SIN RESIDUOS (MANIFIESTO EN CERO). " + obs.value).trim();
@@ -3961,6 +3982,38 @@ function guardar(){
   // avisa si el número ya está esperando en la cola.
   if(manifiestoEnCola(numero)){
     alert("El manifiesto " + numero + " ya está en la cola de envío.");
+    return;
+  }
+
+  // << v24 >> ¿Ese número ya está registrado?
+  if(yaVerificado !== true){
+    const local = repetidoEnEquipo(numero);
+    if(local){
+      alert("⛔ El manifiesto " + numero + " ya está registrado" +
+            (local.cliente ? " (" + local.cliente + (local.fecha ? ", " + local.fecha : "") + ")" : "") +
+            ".\n\nNo se puede guardar dos veces. Revise el número.");
+      $("manifiesto").focus();
+      return;
+    }
+    if(!navigator.onLine){ guardar(true); return; }      // sin señal: el servidor lo revisa al enviar
+    if(verificandoNumero) return;
+    verificandoNumero = true;
+    mensaje("estado", "Revisando que el manifiesto " + numero + " no esté repetido…");
+    pedir(API + "?accion=existeManifiesto&manifiesto=" + encodeURIComponent(numero))
+      .then(r => {
+        verificandoNumero = false;
+        if(r && r.existe){
+          mensaje("estado", "⛔ El manifiesto " + numero + " ya está registrado.", true);
+          alert("⛔ El manifiesto " + numero + " ya está registrado" +
+                (r.cliente ? " (" + r.cliente + (r.fecha ? ", " + r.fecha : "") + ")" : "") +
+                ".\n\nNo se puede guardar dos veces. Revise el número.");
+          $("manifiesto").focus();
+          return;
+        }
+        mensaje("estado", "");
+        guardar(true);
+      })
+      .catch(() => { verificandoNumero = false; mensaje("estado", ""); guardar(true); });   // servidor viejo o sin red: lo revisa al enviar
     return;
   }
 
